@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Board events from the serial console log (stdlib only).
+
+tools/serialmon.py appends everything the board prints to ../run/serial.log,
+each line prefixed with the board's logger time:
+
+    00:00:00.96 kernel: boot id 257EF03A (4 hardware random words, 9 samples)
+    00:00:20.16 safety: [   19.168000] TOL 0.100000 -> 0.050000 rad (gen 1) from 192.168.2.44
+
+read_events() returns the events of the boot the board currently reports
+(spec operator-console, "Event list from the serial console log"; design D4).
+Lines that match no pattern are ignored, never guessed at.
+"""
+import os
+import re
+import time
+from pathlib import Path
+
+DEFAULT_LOG = Path(__file__).resolve().parents[2] / "run" / "serial.log"
+TAIL_BYTES = 512 * 1024
+STALE_S = 10.0
+MAX_EVENTS = 50
+
+LINE_RE = re.compile(r"^(\d\d):(\d\d):(\d\d)\.(\d\d) ([A-Za-z0-9_-]+): (.*)$")
+STAMP_RE = re.compile(r"^\[\s*(\d+\.\d+)\] (.*)$")
+BOOT_RE = re.compile(r"^boot id ([0-9A-F]{8}) \(")
+CYCLE_RE = re.compile(r"^STATUS .* cyc_max=(\d+)us gap_max=(\d+)us")
+DIAG_BOOT_RE = re.compile(r"^diag: boot id ([0-9A-F]{8}),")
+
+
+def _rest(s):
+    return s.strip()
+
+
+# (pattern, kind, title(match), detail(match)); anchored on the message text.
+PATTERNS = [
+    (re.compile(r"^TRIP (\S+)(.*)$"), "trip",
+     lambda m: f"Trip: {m.group(1)}", lambda m: _rest(m.group(2))),
+    (re.compile(r"^also (\S+) \(latched reason unchanged\)(.*)$"), "fault",
+     lambda m: f"Also: {m.group(1)}", lambda m: _rest(m.group(2))),
+    (re.compile(r"^ACK accepted: running tol=(\d+\.\d+)(.*)$"), "ack",
+     lambda m: "Acknowledged: running",
+     lambda m: _rest(f"tolerance {m.group(1)} rad {m.group(2).strip()}")),
+    (re.compile(r"^ack rejected: (\S+)(.*)$"), "ack-refused",
+     lambda m: f"Acknowledgement refused: {m.group(1)}", lambda m: _rest(m.group(2))),
+    (re.compile(r"^ack ignored: not tripped(.*)$"), "ack-ignored",
+     lambda m: "Acknowledgement ignored: not tripped", lambda m: _rest(m.group(1))),
+    (re.compile(r"^TOL (\d+\.\d+) -> (\d+\.\d+) rad \(gen (\d+)\) from (\S+)$"), "tolerance",
+     lambda m: f"Tolerance {m.group(1)} → {m.group(2)} rad",
+     lambda m: f"generation {m.group(3)} · from {m.group(4)}"),
+    (re.compile(r"^TOL request (\d+\.\d+) rad from (\S+) not applied: (\S+) \(active (\d+\.\d+)\)$"),
+     "tolerance-refused",
+     lambda m: f"Tolerance {m.group(1)} refused: {m.group(3)}",
+     lambda m: f"active {m.group(4)} rad · from {m.group(2)}"),
+    (re.compile(r"^external channel valid$"), "channel",
+     lambda m: "External channel valid", lambda m: ""),
+    (re.compile(r"^external channel invalid: (\S+)$"), "channel",
+     lambda m: f"External channel invalid: {m.group(1)}", lambda m: ""),
+    (re.compile(r"^encoder fault declared \((\S+)\)(.*)$"), "encoder",
+     lambda m: f"Encoder fault: {m.group(1)}", lambda m: _rest(m.group(2))),
+]
+
+
+def classify(message):
+    """Returns (kind, title, detail) for an event message, or None."""
+    for rx, kind, title, detail in PATTERNS:
+        m = rx.match(message)
+        if m:
+            return kind, title(m), detail(m)
+    return None
+
+
+def _read_tail(path, nbytes):
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - nbytes))
+        data = f.read()
+    text = data.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if size > nbytes and lines:
+        lines = lines[1:]          # first line is probably cut
+    return lines
+
+
+def read_events(board_boot_id, board_uptime_ms=None, path=DEFAULT_LOG, now=None,
+                max_events=MAX_EVENTS, tail_bytes=TAIL_BYTES, stale_s=STALE_S):
+    """Events of the board's current boot, newest first.
+
+    Returns {"source", "log_boot_id", "board_boot_id", "events"} where source is
+    "ok", "missing", "not-updating", "no-boot-line" or "other-boot"; events are
+    only returned for "ok". Each event: {"time" (epoch s or None), "board_s",
+    "kind", "title", "detail"}. "cycle" holds {"cyc_max_us", "gap_max_us"} from
+    the boot's latest STATUS line (not on the status wire), or None.
+    """
+    now = time.time() if now is None else now
+    out = {"source": "ok", "log_boot_id": None, "board_boot_id": board_boot_id, "events": [],
+           "log": str(path)}
+    try:
+        st = os.stat(path)
+    except OSError:
+        out["source"] = "missing"
+        return out
+    if now - st.st_mtime > stale_s:
+        out["source"] = "not-updating"
+        out["age_s"] = round(now - st.st_mtime, 1)
+        return out
+
+    current = None          # boot id of the lines being collected
+    events = []
+    cycle = None
+    offset = 1.0            # logger prefix time - safety stamp, refined from the log
+    for line in _read_tail(path, tail_bytes):
+        m = LINE_RE.match(line)
+        if not m:
+            continue                                   # line noise, partial lines
+        hh, mm, ss, cc, source, msg = m.groups()
+        prefix_s = int(hh) * 3600 + int(mm) * 60 + int(ss) + int(cc) / 100
+        if source == "kernel":
+            b = BOOT_RE.match(msg)
+            if b:                                      # a new boot starts here
+                current, events, cycle = b.group(1), [], None
+                continue
+            b = DIAG_BOOT_RE.match(msg)
+            if b and b.group(1) != current:
+                if current is not None:                # boot boundary whose start line we missed
+                    events, cycle = [], None
+                current = b.group(1)
+            continue
+        if source != "safety":
+            continue
+        st_m = STAMP_RE.match(msg)
+        board_s = None
+        if st_m:
+            board_s = float(st_m.group(1))
+            msg = st_m.group(2)
+            offset = prefix_s - board_s
+        cm = CYCLE_RE.match(msg)
+        if cm:
+            cycle = {"cyc_max_us": int(cm.group(1)), "gap_max_us": int(cm.group(2))}
+            continue
+        c = classify(msg)
+        if c is None:
+            continue                                   # STATUS and anything unknown
+        if board_s is None:
+            board_s = prefix_s - offset
+        kind, title, detail = c
+        events.append({"board_s": round(board_s, 3), "kind": kind, "title": title, "detail": detail})
+
+    out["log_boot_id"] = current
+    out["cycle"] = None
+    if current is None:
+        out["source"] = "no-boot-line"
+        return out
+    if board_boot_id is None or int(current, 16) != int(board_boot_id):
+        out["source"] = "other-boot"
+        return out
+    for e in events:
+        e["time"] = (now - (board_uptime_ms / 1000.0 - e["board_s"])) if board_uptime_ms is not None else None
+    out["events"] = list(reversed(events))[:max_events]
+    out["cycle"] = cycle
+    return out

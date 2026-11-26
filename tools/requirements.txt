@@ -1,0 +1,2 @@
+pyserial==3.5
+pyzmq==27.3.0

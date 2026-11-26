@@ -1,0 +1,64 @@
+# Circle application: kernel_2712.img (deploy as k.img with scripts/deploy.sh).
+# Needs Circle built with ARM_ALLOW_MULTI_CORE (see docs/bringup.md).
+CIRCLEHOME = ../../circle
+
+CORE = ../core
+OBJS = main.o kernel.o diag_psci.o safety_core.o hal_circle.o zmq_sub.o status_server.o boot_id.o \
+       $(CORE)/sha256.o $(CORE)/hmac_sha256.o $(CORE)/json_lite.o $(CORE)/ext_message.o $(CORE)/zmtp_codec.o \
+       $(CORE)/status_codec.o $(CORE)/types.o $(CORE)/ssi_frame.o $(CORE)/encoder_monitor.o \
+       $(CORE)/ext_channel.o $(CORE)/cross_check.o $(CORE)/limit_monitor.o \
+       $(CORE)/supervisor.o $(CORE)/monitor.o $(CORE)/text.o
+
+LIBS = $(CIRCLEHOME)/lib/usb/libusb.a \
+       $(CIRCLEHOME)/lib/input/libinput.a \
+       $(CIRCLEHOME)/lib/fs/libfs.a \
+       $(CIRCLEHOME)/lib/net/libnet.a \
+       $(CIRCLEHOME)/lib/sched/libsched.a \
+       $(CIRCLEHOME)/lib/libcircle.a
+
+include $(CIRCLEHOME)/Rules.mk
+
+INCLUDE += -I ..
+CPPFLAGS += -Wall -Werror
+
+# HMAC key for tolerance set requests, embedded from the git-ignored key file.
+# The build fails (naming the file) if it is missing, not 32 bytes, or all zero.
+TOL_KEY ?= ../secrets/tol_key.bin
+tol_key.inc: FORCE
+	@../scripts/embed_tol_key.sh $(TOL_KEY) $@
+status_server.o: tol_key.inc
+.PHONY: FORCE
+FORCE:
+
+# Fault-injection test builds for task 6.6 (never deploy these normally):
+#   make FAULT=hang-core1   core 1 stops 3 s after the first acknowledged run
+#   make FAULT=hang-core0   core 0 stops 3 s after the first acknowledged run
+ifeq ($(FAULT),hang-core1)
+DEFINE += -DSE_FAULT_HANG_CORE1
+endif
+# Diagnostic builds (bring-up only):
+#   make DIAG=nowd   watchdog never started
+#   make DIAG=poll   polled (synchronous) serial output, nothing lost on a crash
+ifneq ($(filter nowd,$(DIAG)),)
+DEFINE += -DSE_DIAG_NO_WATCHDOG
+endif
+#   make DIAG=psci   probe core 1's PSCI entry state before starting it
+ifneq ($(filter psci,$(DIAG)),)
+DEFINE += -DSE_DIAG_PSCI
+endif
+#   make DIAG=idle1  core 1 only idles (no safety cycle)
+ifneq ($(filter idle1,$(DIAG)),)
+DEFINE += -DSE_DIAG_IDLE_CORE1
+endif
+#   make DIAG=extfe  bench test: external encoder (simulator) on the frontend network
+ifneq ($(filter extfe,$(DIAG)),)
+DEFINE += -DCFG_BENCH_EXT_ON_FRONTEND
+endif
+ifneq ($(filter poll,$(DIAG)),)
+DEFINE += -DSE_DIAG_POLLED_SERIAL
+endif
+ifeq ($(FAULT),hang-core0)
+DEFINE += -DSE_FAULT_HANG_CORE0
+endif
+
+-include $(DEPS)

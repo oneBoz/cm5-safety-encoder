@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Safety Monitor</title>
+<style>
+  /* Operator console (spec operator-console; design D5 of add-operator-console).
+     Apple Human Interface Guidelines: system font, grouped inset sections,
+     44 px targets, accessible system colours. */
+  :root {
+    --bg: #F2F2F7; --card: #FFFFFF; --label: #000000; --label2: #636366; --sep: #C6C6C8;
+    --grid: #EBEBF0; --fill: #EEEEF0; --green: #1D7A34; --red: #D70015; --orange: #C93400;
+    --blue: #0040DD; --btn: #0040DD; --gray: #6C6C70; --alert: #F2F2F7;
+    /* fills behind white symbols (non-text, >= 3:1) */
+    --igreen: #1D7A34; --ired: #D70015; --igray: #6C6C70; --iorange: #C93400; --iblue: #0040DD;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #000000; --card: #1C1C1E; --label: #FFFFFF; --label2: #AEAEB2; --sep: #38383A;
+      --grid: #2C2C2E; --fill: #2C2C2E; --green: #30D158; --red: #FF6961; --orange: #FF9F0A;
+      --blue: #409CFF; --btn: #0A63D1; --gray: #98989D; --alert: #2C2C2E;
+      --igreen: #1D7A34; --ired: #D70015; --igray: #636366; --iorange: #B43A00; --iblue: #0A63D1;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--label); }
+  body { font: 15px/20px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+         -webkit-font-smoothing: antialiased; }
+  main { max-width: 1080px; margin: 0 auto; padding: 44px 16px 64px; display: flex; flex-direction: column; gap: 28px; }
+  h1, h2, h3, p, dl, dd, ol { margin: 0; }
+  .num { font-variant-numeric: tabular-nums; }
+  header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
+  h1 { font-size: 34px; line-height: 41px; font-weight: 700; letter-spacing: .4px; }
+  .sub { color: var(--label2); }
+  .pill { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 14px; border-radius: 16px;
+          font-size: 13px; font-weight: 600; background: var(--card); }
+  .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--green); }
+  .offline .dot { background: var(--gray); }
+
+  .banner { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; padding: 20px; border-radius: 16px; background: var(--card); }
+  .bicon { width: 56px; height: 56px; border-radius: 28px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; background: var(--igreen); }
+  .tripped .bicon { background: var(--ired); }
+  .offline .bicon { background: var(--igray); }
+  .btext { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 320px; }
+  .btitle { font-size: 28px; line-height: 34px; font-weight: 700; }
+  .tripped .btitle { color: var(--red); }
+  .bhint { margin-top: 6px; }
+  code { font: 14px ui-monospace, "SF Mono", Menlo, monospace; padding: 1px 6px; border-radius: 5px; background: var(--fill); }
+  .mini { display: grid; grid-template-columns: repeat(2, minmax(0, auto)); column-gap: 28px; row-gap: 2px; align-self: center; }
+  .mini dt { font-size: 12px; line-height: 16px; color: var(--label2); }
+  .mini dd { font-size: 17px; line-height: 22px; font-weight: 600; }
+
+  section.group { display: flex; flex-direction: column; gap: 8px; }
+  .gh { padding: 0 16px; font-size: 13px; line-height: 18px; font-weight: 400; text-transform: uppercase; letter-spacing: .2px; color: var(--label2); }
+  .card { border-radius: 12px; overflow: hidden; background: var(--card); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 0 16px; }
+  .row + .row, .pad + .row, form.row, .row.sep { border-top: .5px solid var(--sep); }
+  .val { color: var(--label2); text-align: right; font-variant-numeric: tabular-nums; }
+  .pad { padding: 16px; }
+  .cap { font-size: 13px; line-height: 18px; color: var(--label2); }
+  .big { font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: .2px; font-variant-numeric: tabular-nums; }
+  .over { color: var(--red); }
+  .offline .big { color: var(--label2); }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 28px; }
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+
+  .gauge { position: relative; height: 28px; margin: 10px 0; }
+  .gauge .track { position: absolute; left: 0; right: 0; top: 11px; height: 6px; border-radius: 3px; background: var(--fill); }
+  .gauge .win { position: absolute; top: 11px; height: 6px; border-radius: 3px; background: var(--green); opacity: .55; }
+  .gauge .mark { position: absolute; top: 2px; width: 4px; height: 24px; margin-left: -2px; border-radius: 2px; background: var(--label); }
+  .ends { display: flex; justify-content: space-between; }
+
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .chartwrap { display: flex; gap: 8px; }
+  .yaxis { display: flex; flex-direction: column; justify-content: space-between; height: 220px; padding-bottom: 18px; font-size: 11px; line-height: 13px; color: var(--label2); }
+  .xaxis { display: flex; justify-content: space-between; font-size: 11px; line-height: 13px; color: var(--label2); }
+  canvas { width: 100%; height: 202px; display: block; }
+
+  form.row { flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+  .ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  button, input { font: inherit; }
+  .step { width: 44px; height: 44px; border-radius: 10px; border: 0; font-size: 22px; line-height: 1; background: var(--fill); color: var(--label); cursor: pointer; }
+  input[type=number] { width: 120px; height: 44px; padding: 0 12px; border-radius: 10px; border: 0; font-size: 17px; text-align: right;
+                       font-variant-numeric: tabular-nums; background: var(--fill); color: var(--label); }
+  .apply { height: 44px; padding: 0 22px; border-radius: 10px; border: 0; font-size: 17px; font-weight: 600; color: #FFFFFF; background: var(--btn); cursor: pointer; }
+  button:disabled, input:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+  .foot { padding: 0 16px; font-size: 13px; line-height: 18px; color: var(--label2); }
+  .foot strong { color: var(--label); font-weight: 600; }
+  .result { padding: 0 16px; font-size: 15px; min-height: 20px; }
+  .result.ok { color: var(--green); } .result.warn { color: var(--orange); } .result.bad { color: var(--red); }
+
+  ol.events { list-style: none; padding: 0; border-radius: 12px; overflow: hidden; background: var(--card); }
+  ol.events li { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 16px; }
+  ol.events li + li { border-top: .5px solid var(--sep); }
+  .eicon { width: 30px; height: 30px; border-radius: 8px; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; background: var(--igray); }
+  .k-trip .eicon, .k-fault .eicon, .k-encoder .eicon { background: var(--ired); }
+  .k-ack .eicon { background: var(--igreen); }
+  .k-ack-refused .eicon, .k-tolerance-refused .eicon { background: var(--iorange); }
+  .k-tolerance .eicon { background: var(--iblue); }
+  .etext { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+  .etime { font-size: 13px; color: var(--label2); font-variant-numeric: tabular-nums; flex: 0 0 auto; }
+  .empty { padding: 14px 16px; color: var(--label2); }
+
+  dialog { width: 300px; padding: 20px 16px 16px; border: 0; border-radius: 14px; background: var(--alert); color: var(--label);
+           box-shadow: 0 20px 60px rgba(0,0,0,.3); text-align: center; }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  dialog .aicon { width: 52px; height: 52px; border-radius: 26px; margin: 0 auto 10px; display: flex; align-items: center; justify-content: center; background: var(--iorange); }
+  dialog h2 { font-size: 17px; line-height: 22px; font-weight: 600; margin-bottom: 8px; }
+  dialog p { font-size: 13px; line-height: 18px; margin-bottom: 14px; }
+  dialog .btns { display: flex; flex-direction: column; gap: 8px; }
+  dialog button { height: 44px; width: 100%; border-radius: 10px; border: 0; font-size: 15px; font-weight: 600; cursor: pointer; }
+  .destructive { color: #FFFFFF; background: var(--ired); }
+  .cancel { background: var(--fill); color: var(--label); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+<main id="app" class="tripped">
+  <header>
+    <div style="display:flex;flex-direction:column;gap:4px;min-width:0">
+      <h1>Safety Monitor</h1>
+      <p class="sub" id="meta">Connecting…</p>
+    </div>
+    <div class="pill" role="status" id="pill"><span class="dot" aria-hidden="true"></span><span id="conn">Connecting…</span></div>
+  </header>
+
+  <section class="banner" aria-label="System state" aria-live="polite">
+    <div class="bicon" aria-hidden="true">
+      <svg id="icon-run" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#FFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M8.5 12.2l2.4 2.4 4.6-4.8"/></svg>
+      <svg id="icon-trip" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#FFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h8l5 5v8l-5 5H8l-5-5V8l5-5z"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/></svg>
+      <svg id="icon-off" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#FFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.5a15 15 0 0 1 20 0"/><path d="M5.5 12a10 10 0 0 1 13 0"/><path d="M9 15.5a5 5 0 0 1 6 0"/><path d="M3 3l18 18"/></svg>
+    </div>
+    <div class="btext">
+      <h2 class="btitle" id="stitle">Connecting…</h2>
+      <p class="sub" id="ssub"></p>
+      <p class="bhint" id="ackhint" hidden>After the cause is cleared, type <code>ack</code> on the serial console. Running again cannot be started from this page.</p>
+    </div>
+    <dl class="mini">
+      <dt>Relay</dt><dt>Since</dt>
+      <dd id="relay">—</dd><dd class="num" id="since">—</dd>
+    </dl>
+  </section>
+
+  <div class="two">
+    <section class="group" aria-labelledby="pos-h">
+      <h3 class="gh" id="pos-h">Position · SSI encoder</h3>
+      <div class="card">
+        <div class="pad">
+          <div style="display:flex;justify-content:space-between;align-items:baseline">
+            <span class="big" id="pos">—</span><span class="cap">counts</span>
+          </div>
+          <div class="gauge" role="img" id="gauge" aria-label="Position against the travel window">
+            <div class="track"></div><div class="win" id="gwin"></div><div class="mark" id="gmark" hidden></div>
+          </div>
+          <div class="ends cap"><span id="lmin">Min —</span><span id="lmid">Travel window</span><span id="lmax">Max —</span></div>
+        </div>
+        <div class="row"><span>Single-turn angle</span><span class="val" id="theta">—</span></div>
+        <div class="row"><span>Trusted</span><span class="val" id="trusted">—</span></div>
+        <div class="row"><span>Invalid frames</span><span class="val" id="ssibad">—</span></div>
+      </div>
+    </section>
+
+    <section class="group" aria-labelledby="ext-h">
+      <h3 class="gh" id="ext-h">External encoder · ZeroMQ</h3>
+      <div class="card">
+        <div class="pad" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
+          <div class="stat"><span class="cap">Yaw</span><span class="big" id="yaw">—</span></div>
+          <div class="stat"><span class="cap">Pitch</span><span class="big" id="pitch">—</span></div>
+        </div>
+        <div class="row"><span>Channel</span><span class="val" id="extstate">—</span></div>
+        <div class="row"><span>Rejected messages</span><span class="val" id="extrej">—</span></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="group" aria-labelledby="cc-h">
+    <h3 class="gh" id="cc-h">Cross-check</h3>
+    <div class="card">
+      <div class="pad stats">
+        <div class="stat"><span class="cap">Distance</span><span class="big" id="dist">—</span><span class="cap">rad, SSI against external</span></div>
+        <div class="stat"><span class="cap">Active tolerance</span><span class="big" id="tol">—</span><span class="cap" id="gen">rad · generation —</span></div>
+        <div class="stat"><span class="cap">Margin</span><span class="big" id="margin">—</span><span class="cap" id="mnote">Tolerance minus distance</span></div>
+      </div>
+      <div style="padding:0 16px 16px;display:flex;flex-direction:column;gap:6px">
+        <div class="legend cap">
+          <span><svg width="18" height="6" aria-hidden="true"><line x1="0" y1="3" x2="18" y2="3" stroke="var(--blue)" stroke-width="2.5"/></svg>Distance</span>
+          <span><svg width="18" height="6" aria-hidden="true"><line x1="0" y1="3" x2="18" y2="3" stroke="var(--orange)" stroke-width="2.5" stroke-dasharray="5 3"/></svg>Active tolerance</span>
+          <span><span style="display:inline-block;width:14px;height:10px;border-radius:2px;background:var(--red);opacity:.25" aria-hidden="true"></span>Tripped</span>
+          <span>Last 60 s</span>
+        </div>
+        <div class="chartwrap">
+          <div class="yaxis num" aria-hidden="true"><span id="y4"></span><span id="y3"></span><span id="y2"></span><span id="y1"></span><span>0</span></div>
+          <div style="flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:4px">
+            <canvas id="chart" role="img" aria-label="Distance and active tolerance over the last 60 seconds"></canvas>
+            <div class="xaxis num" aria-hidden="true"><span>−60 s</span><span>−45 s</span><span>−30 s</span><span>−15 s</span><span>now</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="group" aria-labelledby="tol-h">
+    <h3 class="gh" id="tol-h">Tolerance</h3>
+    <div class="card">
+      <div class="row"><span>Active</span><span class="val" id="tolactive">—</span></div>
+      <form class="row" id="tolform" aria-describedby="tolfoot" novalidate>
+        <label for="tolin">New value</label>
+        <div class="ctl">
+          <button type="button" class="step" id="minus" aria-label="Decrease by 0.005 rad">−</button>
+          <input id="tolin" type="number" step="0.005" inputmode="decimal" required>
+          <button type="button" class="step" id="plus" aria-label="Increase by 0.005 rad">+</button>
+          <span class="sub">rad</span>
+          <button type="submit" class="apply" id="apply">Apply</button>
+        </div>
+      </form>
+      <div class="row"><span>Bounds</span><span class="val" id="bounds">—</span></div>
+    </div>
+    <p class="foot" id="tolfoot"><strong id="hintt"></strong> <span id="hintb"></span></p>
+    <p class="result" id="result" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="group" aria-labelledby="ev-h">
+    <h3 class="gh" id="ev-h">Events</h3>
+    <ol class="events" id="events"><li class="empty">Loading…</li></ol>
+    <p class="foot" id="evsrc">From the board's serial console log.</p>
+  </section>
+
+  <section class="group" aria-labelledby="dg-h">
+    <h3 class="gh" id="dg-h">Diagnostics</h3>
+    <div class="card">
+      <div class="row"><span>Worst cycle · largest gap</span><span class="val" id="cycle">—</span></div>
+      <div class="row"><span>Set requests not applied</span><span class="val" id="notapplied">—</span></div>
+      <div class="row"><span>Status round trip</span><span class="val" id="rtt">—</span></div>
+      <div class="row"><span>Response integrity</span><span class="val" id="integrity">—</span></div>
+    </div>
+  </section>
+</main>
+
+<dialog id="confirm" aria-labelledby="al-t" aria-describedby="al-m">
+  <div class="aicon" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#FFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9.5 17h-19L12 3z"/><path d="M12 10v4.5M12 17.5v.01"/></svg></div>
+  <h2 id="al-t">Tighten below the current distance?</h2>
+  <p id="al-m"></p>
+  <form method="dialog" class="btns">
+    <button value="confirm" class="destructive" id="al-ok">Tighten and Trip</button>
+    <button value="cancel" class="cancel" id="al-cancel" autofocus>Cancel</button>
+  </form>
+</dialog>
+
+<script>
+(function () {
+  "use strict";
+  var token = (location.hash || "").slice(1);
+  try {
+    if (token) sessionStorage.setItem("se-token", token); else token = sessionStorage.getItem("se-token") || "";
+  } catch (e) { /* storage unavailable: the fragment token still works */ }
+
+  var $ = function (id) { return document.getElementById(id); };
+  // Spec: "board not responding" by 2 s after the last valid reply. The check
+  // runs on the 100 ms poll, and on the real board a failed poll takes up to
+  // 0.4 s (v3, then v2): switch at 1.5 s to stay inside the bound
+  // (measured on the board at 1.8 s: 1.98 s, too close).
+  var OFFLINE_MS = 1500, WINDOW_MS = 60000;
+  var st = null, lastOk = 0, statusBusy = false, applying = false, hist = [], evData = null, rttMs = null;
+
+  function fix(x, n) { return (x === null || x === undefined || isNaN(x)) ? "—" : x.toFixed(n); }
+  function grp(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
+  function signed(x, n) { return (x >= 0 ? "+" : "−") + Math.abs(x).toFixed(n); }
+  function hms(t) { var d = new Date(t * 1000); return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }); }
+  function uptime(ms) {
+    var m = Math.floor(ms / 60000), h = Math.floor(m / 60);
+    return h ? h + " h " + (m % 60) + " min" : m ? m + " min " + Math.floor(ms / 1000) % 60 + " s" : (ms / 1000).toFixed(0) + " s";
+  }
+  function set(id, text) { $(id).textContent = text; }
+
+  function api(method, path, body) {
+    var o = { method: method, headers: { "X-SE-Token": token }, cache: "no-store" };
+    if (body !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(body); }
+    return fetch(path, o).then(function (r) {
+      return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; });
+    });
+  }
+
+  function online() { return st !== null && Date.now() - lastOk <= OFFLINE_MS; }
+
+  function lastEvent(kinds) {
+    if (!evData || evData.source !== "ok") return null;
+    for (var i = 0; i < evData.events.length; i++) if (kinds.indexOf(evData.events[i].kind) >= 0) return evData.events[i];
+    return null;
+  }
+
+  // ---------------------------------------------------------------- render
+  function render() {
+    var on = online(), s = st;
+    var state = !on ? "offline" : (s.state === "running" ? "running" : "tripped");
+    $("app").className = state;
+    $("icon-run").style.display = state === "running" ? "" : "none";
+    $("icon-trip").style.display = state === "tripped" ? "" : "none";
+    $("icon-off").style.display = state === "offline" ? "" : "none";
+    $("pill").className = "pill" + (on ? "" : " offline");
+
+    if (!token) {
+      set("conn", "No access token");
+      set("stitle", "Open the printed URL");
+      set("ssub", "Start tools/se_bridge.py and open exactly the URL it prints (it ends in #<token>).");
+    } else if (!on) {
+      set("conn", s ? "No reply for " + Math.floor((Date.now() - lastOk) / 1000) + " s" : "Connecting…");
+      set("stitle", "Board not responding");
+      set("ssub", "No valid status reply" + (s ? " from " + s.board : "") + ". The board keeps protecting the axis on its own; this page only shows it.");
+    } else {
+      set("conn", "Connected · 10 Hz");
+      set("stitle", state === "running" ? "Running" : "Tripped: " + s.reason);
+      set("ssub", state === "running" ? "All checks passing. The axis may move." : reasonText(s));
+    }
+    $("ackhint").hidden = state !== "tripped";
+    if (s) set("meta", "CM5 at " + s.board.split(":")[0] + " · build " + s.build + " · boot id " + hex8(s.boot_id) + (on ? " · up " + uptime(s.uptime_ms) : ""));
+
+    set("relay", state === "running" ? "On" : state === "tripped" ? "Off" : "Unknown");
+    var ev = state === "running" ? lastEvent(["ack"]) : state === "tripped" ? lastEvent(["trip"]) : null;
+    set("since", ev && ev.time ? hms(ev.time) : "—");
+
+    // position
+    var lim = on ? s.limits : null;
+    var trusted = on && s.ssi_trusted;
+    set("pos", !on ? "—" : trusted ? grp(s.ssi_position) : "untrusted");
+    if (lim) {
+      var lo = Math.max(0, lim.min - (lim.max - lim.min) * 0.06), hi = lim.max + (lim.max - lim.min) * 0.06;
+      var pct = function (v) { return Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100)); };
+      $("gwin").style.left = pct(lim.min) + "%"; $("gwin").style.width = (pct(lim.max) - pct(lim.min)) + "%";
+      $("gwin").hidden = false;
+      set("lmin", "Min " + grp(lim.min)); set("lmax", "Max " + grp(lim.max)); set("lmid", "Travel window");
+      if (trusted) { $("gmark").style.left = pct(s.ssi_position) + "%"; $("gmark").hidden = false; }
+      else $("gmark").hidden = true;
+      $("gauge").setAttribute("aria-label", trusted ? "Position " + s.ssi_position + " counts, travel window " + lim.min + " to " + lim.max
+                                                    : "Position untrusted, travel window " + lim.min + " to " + lim.max);
+    } else {
+      $("gwin").hidden = true; $("gmark").hidden = true;
+      set("lmin", "Min —"); set("lmax", "Max —"); set("lmid", on ? "Limits unavailable" : "Travel window");
+      $("gauge").setAttribute("aria-label", "Travel window unavailable");
+    }
+    set("theta", trusted ? fix((s.ssi_position % 4096) * 2 * Math.PI / 4096, 4) + " rad" : "—");
+    set("trusted", !on ? "—" : s.ssi_trusted ? "Yes" : "No");
+    set("ssibad", on ? grp(s.ssi_invalid) : "—");
+
+    // external
+    set("yaw", on && s.ext_valid ? signed(s.yaw, 4) : "—");
+    set("pitch", on && s.ext_valid ? signed(s.pitch, 4) : "—");
+    set("extstate", !on ? "—" : s.ext_valid ? "Valid" : "Invalid");
+    set("extrej", on ? grp(s.ext_rejected) : "—");
+
+    // cross-check
+    var d = on && s.cross_evaluated ? s.distance : null;
+    set("dist", !on ? "—" : d === null ? "n/a" : fix(d, 4));
+    set("tol", on ? fix(s.tolerance, 4) : "—");
+    set("gen", "rad · generation " + (on ? s.generation : "—"));
+    var m = d === null ? null : s.tolerance - d;
+    set("margin", !on ? "—" : m === null ? "n/a" : signed(m, 4));
+    $("margin").className = "big" + (m !== null && m < 0 ? " over" : "");
+    set("mnote", m !== null && m < 0 ? "Over the tolerance" : "Tolerance minus distance");
+
+    // tolerance controls
+    set("tolactive", on ? fix(s.tolerance, 3) + " rad · generation " + s.generation : "—");
+    var b = on ? s.tol_bounds : null;
+    set("bounds", b ? fix(b.min, 3) + " to " + fix(b.max, 3) + " rad (build-time)" : on ? "Unavailable (firmware without status v3)" : "—");
+    var inp = $("tolin");
+    if (b) { inp.min = b.min; inp.max = b.max; }
+    ["tolin", "minus", "plus", "apply"].forEach(function (id) { $(id).disabled = !on || applying; });
+    hint(state, d);
+
+    // diagnostics
+    var cyc = evData && evData.cycle;
+    set("cycle", cyc ? cyc.cyc_max_us + " µs · " + grp(cyc.gap_max_us) + " µs" : "—");
+    set("notapplied", on ? grp(s.set_not_applied) : "—");
+    set("rtt", on && rttMs !== null ? rttMs.toFixed(1) + " ms" : on ? "—" : "Timed out");
+    set("integrity", on ? "SHA-256 valid on every displayed reply" : "—");
+  }
+
+  function hex8(n) { return ("00000000" + (n >>> 0).toString(16).toUpperCase()).slice(-8); }
+  function reasonText(s) {
+    if (s.reason === "discrepancy" && s.cross_evaluated) return "The SSI and external encoders disagree by " + fix(s.distance, 3) + " rad; the active tolerance is " + fix(s.tolerance, 3) + " rad.";
+    if (s.reason === "power-up") return "Every start begins tripped. Acknowledge at the console once both encoders are valid.";
+    return "Latched reason: " + s.reason + ". The relay stays off until acknowledged.";
+  }
+
+  function hint(state, d) {
+    var v = parseFloat($("tolin").value), s = st;
+    var t = "", b = "";
+    if (state === "offline") { t = "Unavailable."; b = "Changes need a reply from the board."; }
+    else if (isNaN(v)) { t = ""; b = "Tighter values apply at any time; looser ones only while tripped."; }
+    else if (s.tol_bounds && (v < s.tol_bounds.min || v > s.tol_bounds.max)) { t = "Outside the bounds."; b = "The board accepts " + fix(s.tol_bounds.min, 3) + " to " + fix(s.tol_bounds.max, 3) + " rad; nothing will be sent."; }
+    else if (v > s.tolerance + 1e-9 && state === "running") { t = "Looser than active: refused while running."; b = "The board only applies a looser tolerance while tripped."; }
+    else if (v > s.tolerance + 1e-9) { t = "Looser than active: allowed while tripped."; b = "The system stays tripped until ack is typed at the serial console."; }
+    else if (d !== null && v < d && state === "running") { t = "Below the current distance."; b = "Applying it trips discrepancy after 20 ms; you will be asked to confirm."; }
+    else { t = "Tighter than active: applies at once."; b = d !== null ? "The channels differ by " + fix(d, 3) + " rad now." : ""; }
+    set("hintt", t); set("hintb", b);
+  }
+
+  // ---------------------------------------------------------------- chart
+  function css(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+  function draw() {
+    var c = $("chart"), dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+    var g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    var now = Date.now();
+    while (hist.length && hist[0].t < now - WINDOW_MS) hist.shift();
+    var ymax = 0.05;
+    hist.forEach(function (p) { if (p.d !== null && p.d > ymax) ymax = p.d; if (p.tol !== null && p.tol > ymax) ymax = p.tol; });
+    ymax *= 1.2;
+    for (var k = 1; k <= 4; k++) set("y" + k, (ymax * k / 4).toFixed(3));
+    var X = function (t) { return w * (1 - (now - t) / WINDOW_MS); }, Y = function (v) { return h - 1 - (h - 2) * v / ymax; };
+    g.strokeStyle = css("--grid"); g.lineWidth = 1;
+    for (var i = 1; i <= 4; i++) { var y = Math.round(Y(ymax * i / 4)) + .5; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+    g.strokeStyle = css("--sep"); g.beginPath(); g.moveTo(0, h - .5); g.lineTo(w, h - .5); g.stroke();
+    g.fillStyle = css("--red"); g.globalAlpha = .12;
+    hist.forEach(function (p, j) { if (p.tripped && j + 1 < hist.length) g.fillRect(X(p.t), 0, Math.max(1, X(hist[j + 1].t) - X(p.t)), h); });
+    g.globalAlpha = 1;
+    function line(key, color, dash, step) {
+      g.strokeStyle = color; g.lineWidth = 2.5; g.setLineDash(dash); g.beginPath();
+      var pen = false, py = 0;
+      hist.forEach(function (p) {
+        var v = p[key];
+        if (v === null) { pen = false; return; }
+        var x = X(p.t), yy = Y(v);
+        if (!pen) { g.moveTo(x, yy); pen = true; } else { if (step) g.lineTo(x, py); g.lineTo(x, yy); }
+        py = yy;
+      });
+      g.stroke(); g.setLineDash([]);
+    }
+    line("tol", css("--orange"), [7, 4], true);
+    line("d", css("--blue"), [], false);
+    requestAnimationFrame(draw);
+  }
+
+  // ---------------------------------------------------------------- polling
+  function pollStatus() {
+    if (statusBusy || !token) { render(); return; }
+    statusBusy = true;
+    var t0 = performance.now();
+    api("GET", "/api/status").then(function (s) {
+      st = s; lastOk = Date.now(); rttMs = performance.now() - t0;
+    }).catch(function () { /* counts as no reply; see online() */ }).then(function () {
+      statusBusy = false;
+      var on = online();
+      hist.push({ t: Date.now(), d: on && st.cross_evaluated ? st.distance : null, tol: on ? st.tolerance : null,
+                  tripped: on && st.state !== "running" });
+      render();
+    });
+  }
+
+  function pollEvents() {
+    if (!token) return;
+    api("GET", "/api/events").then(function (r) { evData = r; renderEvents(); }).catch(function () {
+      evData = null; renderEvents("Events unavailable: the bridge did not answer.");
+    });
+  }
+
+  var KIND_GLYPH = {
+    trip: "M7 7l10 10M17 7L7 17", fault: "M12 6v7M12 17v.01", encoder: "M12 6v7M12 17v.01",
+    ack: "M6 12.5l4 4 8-9", "ack-refused": "M12 6v7M12 17v.01", "ack-ignored": "M7 12h10",
+    tolerance: "M5 8h14M5 16h14M9 5v6M15 13v6", "tolerance-refused": "M6 18L18 6",
+    channel: "M4 9h14l-3-3M20 15H6l3 3"
+  };
+  function renderEvents(msg) {
+    var ol = $("events");
+    while (ol.firstChild) ol.removeChild(ol.firstChild);
+    var src = evData ? evData.source : null;
+    var note = msg || ({
+      missing: "Serial log unavailable: " + (evData && evData.log) + " does not exist. Is tools/serialmon.py running?",
+      "not-updating": "Serial log not updating for " + (evData && evData.age_s) + " s. Is tools/serialmon.py running?",
+      "other-boot": "Serial log is from another boot (" + (evData && evData.log_boot_id) + "); the board reports " + (evData ? hex8(evData.board_boot_id || 0) : "?") + ". Waiting for the new boot's lines.",
+      "no-boot-line": "Waiting for the board's boot id in the serial log.",
+      "board-not-responding": "No events while the board is not responding: they cannot be matched to its current boot."
+    })[src];
+    if (note) {
+      var li = document.createElement("li"); li.className = "empty"; li.textContent = note; ol.appendChild(li);
+      set("evsrc", "From the board's serial console log. No events are shown unless they belong to the current boot.");
+      return;
+    }
+    if (!evData.events.length) {
+      var e0 = document.createElement("li"); e0.className = "empty"; e0.textContent = "No events since this boot."; ol.appendChild(e0);
+    }
+    evData.events.forEach(function (e) {
+      var li = document.createElement("li"); li.className = "k-" + e.kind;
+      var ic = document.createElement("span"); ic.className = "eicon"; ic.setAttribute("aria-hidden", "true");
+      var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("width", "18"); svg.setAttribute("height", "18"); svg.setAttribute("viewBox", "0 0 24 24");
+      var p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      p.setAttribute("d", KIND_GLYPH[e.kind] || "M7 12h10"); p.setAttribute("fill", "none"); p.setAttribute("stroke", "#FFF");
+      p.setAttribute("stroke-width", "2.6"); p.setAttribute("stroke-linecap", "round"); p.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(p); ic.appendChild(svg);
+      var tx = document.createElement("div"); tx.className = "etext";
+      var t1 = document.createElement("span"); t1.textContent = e.title;
+      var t2 = document.createElement("span"); t2.className = "cap"; t2.textContent = e.detail;
+      tx.appendChild(t1); if (e.detail) tx.appendChild(t2);
+      var tm = document.createElement("time"); tm.className = "etime";
+      tm.textContent = e.time ? hms(e.time) : "board " + e.board_s.toFixed(1) + " s";
+      li.appendChild(ic); li.appendChild(tx); li.appendChild(tm); ol.appendChild(li);
+    });
+    set("evsrc", "From the board's serial console log (boot " + evData.log_boot_id + "). Changes made with se_tol.py appear here too.");
+    render();
+  }
+
+  // ---------------------------------------------------------------- tolerance
+  function stepBy(delta) {
+    var v = parseFloat($("tolin").value);
+    if (isNaN(v)) v = st ? st.tolerance : 0.1;
+    v = Math.round((v + delta) * 1000) / 1000;
+    if (st && st.tol_bounds) v = Math.min(st.tol_bounds.max, Math.max(st.tol_bounds.min, v));
+    $("tolin").value = v.toFixed(3); render();
+  }
+  $("minus").addEventListener("click", function () { stepBy(-0.005); });
+  $("plus").addEventListener("click", function () { stepBy(0.005); });
+  $("tolin").addEventListener("input", render);
+
+  function send(v) {
+    var res = $("result");
+    applying = true; render();
+    res.className = "result"; res.textContent = "Sending…";
+    api("POST", "/api/tol", { value: v }).then(function (r) {
+      res.className = "result " + (r.result === "applied" ? "ok" : r.result === "running" ? "warn" : "bad");
+      res.textContent = r.result + ": requested " + v.toFixed(3) + " rad, active " + r.tolerance.toFixed(3) + " rad (generation " + r.generation + ")" +
+        (r.result === "running" ? ". Loosening is only applied while tripped." : "") +
+        (r.result === "applied" && st && st.state !== "running" && v > st.tolerance ? ". Still tripped until ack at the serial console." : "");
+    }).catch(function (e) {
+      res.className = "result bad";
+      res.textContent = "No authenticated reply from the board (" + e.message + "). The next status shows the active tolerance.";
+    }).then(function () { applying = false; pollStatus(); setTimeout(pollEvents, 300); });
+  }
+
+  $("tolform").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    if (!online()) return;
+    var v = parseFloat($("tolin").value), s = st, res = $("result");
+    res.className = "result"; res.textContent = "";
+    if (isNaN(v)) { res.className = "result bad"; res.textContent = "Enter a tolerance in rad."; return; }
+    if (s.tol_bounds && (v < s.tol_bounds.min - 1e-12 || v > s.tol_bounds.max + 1e-12)) {
+      res.className = "result bad";
+      res.textContent = "Not sent: " + v + " rad is outside the bounds " + fix(s.tol_bounds.min, 3) + " to " + fix(s.tol_bounds.max, 3) + " rad.";
+      return;
+    }
+    if (s.state === "running" && s.cross_evaluated && v < s.distance) {
+      set("al-m", "The channels differ by " + fix(s.distance, 3) + " rad. A tolerance of " + v.toFixed(3) +
+          " rad trips discrepancy after 20 ms and switches the relay off. Running again needs ack at the serial console.");
+      var dlg = $("confirm");
+      dlg.returnValue = "cancel";
+      dlg.onclose = function () { if (dlg.returnValue === "confirm") send(v); else { res.className = "result"; res.textContent = "Cancelled. Nothing was sent."; } };
+      dlg.showModal();
+      $("al-cancel").focus();
+      return;
+    }
+    send(v);
+  });
+
+  pollStatus(); pollEvents();
+  setInterval(pollStatus, 100);
+  setInterval(pollEvents, 1000);
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

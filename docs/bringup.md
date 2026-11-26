@@ -1,0 +1,396 @@
+# Safety monitor bring-up
+
+How to wire, build, deploy, run and test the CM5 position-limit monitor
+(change `add-ssi-position-limit-monitor`). For the Mac↔CM5 links (serial, TFTP,
+U-Boot) see `../docs/mac-cm5-connections.md` in the workspace.
+
+> Educational demonstrator, **not** a certified safety device. The safe state
+> is *relay de-energised*; every trip is latched; the board starts tripped.
+
+## 1. Wiring
+
+### SSI encoder (P+F AHM58N-0BAAAR0BN-1212) through the MAX3490
+
+| Signal | CM5 header | MAX3490 (3.3 V) | Encoder (M23) |
+|---|---|---|---|
+| SSI clock out | GPIO11, pin 23 | DI → Y/Z (driver) | Clock+ / Clock− |
+| SSI data in | GPIO9, pin 21 | RO ← A/B (receiver), 120 Ω across A/B | Data+ / Data− |
+| 3.3 V | pin 1 or 17 | VCC | – |
+| GND | pin 6 (any GND) | GND | **0 V of the encoder supply** |
+| Encoder supply | – | – | +V: 10–30 V DC (24 V typical), ≤ 180 mA, from a separate supply |
+
+- Encoder M23 pin numbers: take them from datasheet t155421 (connector pin
+  assignment table) and the wiring diagram used for this board; record them
+  here once confirmed: `Clock+ = __, Clock− = __, Data+ = __, Data− = __, +V = __, 0 V = __`.
+- **Join the encoder supply 0 V to the transceiver/CM5 GND.**
+- Encoder inputs V/R (direction) and PRESET are not used: leave them as the
+  datasheet specifies for "unused".
+- Unplugged encoder: the MAX3490's fail-safe receiver reads the data line
+  high, so every frame fails the monoflop check (`no-monoflop`) and the
+  monitor trips `encoder-fault` within 3 ms.
+
+### Relay output
+
+| Signal | CM5 header | Notes |
+|---|---|---|
+| Relay command | GPIO17, pin 11 (placeholder, `GPIO_RELAY` in `core/config.h`) | High = energised = axis may run |
+| Pull-down | 10 kΩ from the relay-driver input to GND | Keeps the relay off while the CM5 boots, loads, crashes or halts |
+
+GPIO17 cannot drive a relay coil directly: use a transistor/MOSFET driver or
+a relay module with a logic input. Before the first `ack`, the pin is never
+an output-high (the output latch is forced low before the pin is enabled).
+
+## 2. Networks
+
+| Network | CM5 interface | CM5 IP | Peer |
+|---|---|---|---|
+| Encoder | onboard `eth0` (net device 0) | `192.168.3.49/24` | external encoder ZeroMQ PUB `tcp://192.168.3.10:5556` |
+| Frontend | USB Ethernet adapter (net device 1, CDC-ECM) | `192.168.2.49/24` | frontend / Mac `192.168.2.44`, UDP 5002 |
+
+All values are placeholders in `core/config.h`. The application has no DHCP.
+
+- **The USB Ethernet adapter must be plugged directly into a CM5 USB root
+  port** (Circle does not support USB 3 hubs on the Pi 5), and must expose a
+  CDC-ECM configuration (the Realtek RTL815x does).
+- The boot log lists every net device with its MAC: the onboard port is
+  `2c:cf:67:df:7f:72`, the Realtek adapter `00:e0:4c:68:02:95`. Expect
+  device 0 = onboard, device 1 = adapter.
+- **Fallback:** if the adapter does not come up under Circle, set
+  `CFG_SINGLE_NIC 1` in `core/config.h`: both roles then run on `eth0` at
+  `192.168.3.49`, and the frontend must reach that address (e.g. through a
+  switch). Record the outcome in §8.
+
+## 3. Circle multicore build (one-time)
+
+The safety cycle runs alone on core 1, so Circle must be built with
+multicore support. `circle/Config.mk` contains:
+
+```
+PREFIX64 = aarch64-none-elf-
+AARCH = 64
+RASPPI = 5
+DEFINE += -DARM_ALLOW_MULTI_CORE
+```
+
+Rebuild all Circle libraries after changing it:
+
+```sh
+export PATH=~/opt/arm-gnu-toolchain-15.2.rel1-darwin-arm64-aarch64-none-elf/bin:$PATH
+cd circle && ./makeall clean && ./makeall
+```
+
+`scripts/deploy.sh` refuses to build if the define is missing.
+
+## 4. Build, test and deploy
+
+```sh
+cd safety-encoder
+scripts/gen_tol_key.sh     # once per checkout: secrets/tol_key.bin (see 4.1)
+make -C tests              # host unit tests + build-time config checks
+make -C tests interop      # ZMTP vs real libzmq, XRSP vs Python frontend
+make -C tests stress       # 10 s cross-core mailbox/ring/tolerance stress (TSan)
+make -C tests pytools      # Mac tools vs golden vectors and the fake board
+scripts/deploy.sh          # tests -> firmware -> ../tftpboot/k.img
+```
+
+`deploy.sh` stops and leaves the old `k.img` untouched on any failure. Then
+**power-cycle the CM5** (or type `run circle_boot_tftp` at a `U-Boot>`
+prompt). Never use U-Boot `reset`: it hangs this board.
+
+Rollback: copy the previous image to `tftpboot/k.img` and power-cycle.
+
+### 4.1 The tolerance key
+
+Tolerance set requests (`XSET`) and their replies (`XSAK`) are authenticated
+with HMAC-SHA256 and a 32-byte key:
+
+```sh
+scripts/gen_tol_key.sh            # writes secrets/tol_key.bin (mode 600), never overwrites
+scripts/gen_tol_key.sh --force    # new key: rebuild + redeploy, old tools stop working
+```
+
+- `secrets/` is git-ignored. The firmware build embeds the key
+  (`firmware/tol_key.inc`, generated, also git-ignored) and **fails** if the
+  file is missing, not exactly 32 bytes, or all zero. `deploy.sh` checks for
+  it before building.
+- The Mac tools read the same file (`--key PATH` to use another).
+- **Residual risk:** the key is inside `k.img`. Anyone who can read
+  `tftpboot/` or capture the TFTP transfer can extract it. With the key they
+  still cannot make the board less safe while it runs: they can only tighten
+  (nuisance `discrepancy` trips); loosening needs a trip **and** a person
+  typing `ack` at the serial console. Accepted for this demonstrator.
+
+## 5. Operation
+
+### Boot
+The serial console (uart10, 115200 8N1) shows, in order:
+
+```
+kernel: safety-encoder SE-0.1.0, built ...
+kernel: 2 net device(s) registered
+kernel:   net device 0: MAC 2c:cf:67:df:7f:72
+kernel:   net device 1: MAC 00:e0:4c:68:02:95
+kernel: core1 alive: safety cycle running, watchdog 1s
+safety: [    0.00xxxx] TRIP power-up pos=untrusted
+zmq: TCP connected to 192.168.3.10:5556, ZMTP handshake
+zmq: subscribed (ZMTP SUB, all topics)
+safety: [    1.000000] STATUS tripped: power-up pos=150000 yaw=+... pitch=+... ssi_bad=0 ext_rej=0 cyc_max=..us gap_max=..us
+```
+
+A status line is printed every second; a `diag:` line every 10 s (dropped
+events, torn snapshots, status requests, external message counters).
+
+### Acknowledge
+Type `ack` and Enter on the serial console. The trip clears only if, in that
+cycle, the SSI position is trusted and inside the window, the external
+channel is valid, the two channels agree within `CROSS_TOL_RAD`, and there is
+no supervision fault. Otherwise the log says why, e.g.
+`ack rejected: over-limit`. The network can never acknowledge.
+
+### Trip reasons
+`power-up`, `under-limit`, `over-limit`, `encoder-fault`, `ext-fault`
+(sub-reason `ext-disconnected`, `ext-no-data` or `ext-timeout` in the log),
+`discrepancy`, `overrun`, `output-mismatch`, `net-stale`. The first reason is
+latched until an accepted `ack`; later ones are logged as `also ...`.
+
+## 6. Message formats
+
+- External encoder → CM5: ZeroMQ PUB/SUB (ZMTP 3.0, NULL), one JSON object
+  per message, last frame = body, ≤ 256 bytes: `{"pitch": <rad>, "yaw": <rad>}`.
+  Spec: `openspec/.../specs/external-encoder-input/spec.md`.
+- Frontend ↔ CM5: UDP 5002, 12-byte `XREQ` → 76-byte `XRSP` with SHA-256 over
+  bytes 0–43. Spec: `openspec/.../specs/frontend-status-interface/spec.md`.
+  `XREQ` version 2 → 96-byte `XRSP` v2: adds the active tolerance, its
+  generation, the boot id, the cross-check distance and the not-applied count
+  (SHA-256 over bytes 0–63).
+- Tolerance set: 56-byte `XSET` (boot id, counter, value in µrad,
+  HMAC-SHA256 over bytes 0–23) → 60-byte `XSAK` (result, active value,
+  generation, HMAC over bytes 0–27). Requests with a bad HMAC or format get
+  no reply; at most 10 are processed per second. Spec:
+  `openspec/changes/add-runtime-cross-tolerance/specs/`.
+- Reference implementations: `tools/ext_encoder_sim.py`, `tools/frontend_check.py`,
+  `tools/se_protocol.py`.
+
+## 7. Calibration: yaw zero and direction
+
+The cross-check compares θ_ssi = singleturn × 2π/4096 with
+θ_ext = `YAW_SIGN` × yaw + `YAW_OFFSET_RAD` (both in `core/config.h`).
+
+1. With the external channel connected, read `pos` and `yaw` from the
+   status line (or `frontend_check.py`). θ_ssi = (pos mod 4096) × 2π / 4096.
+2. Rotate the axis forward a little. If θ_ssi and yaw change in the same
+   direction, `YAW_SIGN = 1`, otherwise `-1`.
+3. `YAW_OFFSET_RAD = θ_ssi − YAW_SIGN × yaw`, wrapped to (−π, π].
+4. Rebuild and deploy. The build fails if `YAW_SIGN` is not ±1.
+5. Tune the tolerance at runtime (section 7.1), then write the value you
+   settled on into `CROSS_TOL_RAD` and redeploy: a runtime value is lost at
+   every restart.
+
+### 7.1 Tuning the tolerance at runtime
+
+The board keeps an **active** tolerance in RAM. It starts at `CROSS_TOL_RAD`
+after every power-up, restart and watchdog reset, and stays within
+`[CROSS_TOL_MIN_RAD, CROSS_TOL_MAX_RAD]` (placeholders 0.01 / 0.50 rad, build
+fails if the default lies outside). The apply rule, decided on core 1:
+
+| Request | While running | While tripped |
+|---|---|---|
+| smaller or equal (tighter) | applied | applied |
+| larger (looser) | refused: `running` | applied; still tripped until `ack` |
+| outside the bounds | refused: `out-of-bounds` | refused: `out-of-bounds` |
+
+A tighter value below the present distance trips `discrepancy` after the
+usual 20 ms. Every applied or refused request is logged on the console
+(`TOL 0.100000 -> 0.050000 rad (gen 1) from 192.168.2.44`), the status line
+ends with `tol=`, and the accepted-`ack` line shows the tolerance being
+acknowledged.
+
+Procedure (Mac on the frontend network):
+
+1. `tools/se_tol.py watch` and move the axis over its working range at full
+   speed. Note the largest `distance`.
+2. While running you can only tighten: `tools/se_tol.py set 0.08`, `0.06`, ...
+   A `discrepancy` trip shows the value is too tight.
+3. To loosen, the system must be tripped (it is after a `discrepancy` trip):
+   `tools/se_tol.py set 0.12`, then `ack` at the console.
+4. Check with `tools/se_tol.py get --verified`, write the final value into
+   `CROSS_TOL_RAD`, redeploy.
+
+### Known limitation: whole-turn blind spot
+Yaw carries no turn count, so only the angle **within one revolution** is
+cross-checked. An SSI position that is off by exactly a whole number of
+turns (n × 4096 counts) is **not** detected by the cross-check. The turn
+count is protected only by the SSI channel's own checks (idle, monoflop,
+status bit, 300-count plausibility, 2-frame trust) and the travel window.
+
+### Known limitation: frozen sender at standstill
+The messages carry no sequence number. A sender that keeps publishing the
+same yaw is caught by the cross-check only once the axis moves more than
+`CROSS_TOL_RAD`.
+
+## 8. Tests on the board and results
+
+### Mac tools
+```sh
+tools/.venv/bin/python tools/frontend_check.py --host 192.168.2.49 --count 0 --rate 10
+tools/.venv/bin/python tools/frontend_check.py --host 192.168.2.49 --flood 1000
+tools/.venv/bin/python tools/ext_encoder_sim.py --bind tcp://*:5556 --follow 192.168.2.49
+#   then type on the simulator's stdin: pause 1 | stop | start | offset 0.5 |
+#   bad | range | big | disconnect | quit
+```
+`--follow` derives yaw from the CM5's own SSI position so the channels agree;
+pass `--yaw-sign/--yaw-offset` matching `core/config.h`. The Mac needs an
+address on `192.168.3.0/24` to act as the external encoder (second adapter,
+or the `SINGLE_NIC` build).
+
+### Tolerance tool (`tools/se_tol.py`, stdlib only)
+```sh
+tools/se_tol.py get                 # active tolerance, generation, boot id, state (status v2)
+tools/se_tol.py get --verified      # the same, confirmed by an HMAC-signed XSAK
+tools/se_tol.py set 0.05            # request 0.05 rad; prints applied / running / out-of-bounds ...
+tools/se_tol.py watch               # 20 Hz: theta_ssi, raw yaw, distance (board-computed), tolerance, margin
+tools/se_tol.py --host 127.0.0.1 --port 15002 get   # against the fake board
+```
+- `set` reads the boot id from a status reply, sends the signed request with a
+  microsecond-time counter, waits 200 ms, and retries up to 3 times with a new
+  counter. It warns before tightening below the present distance.
+- No reply to `set` means the board ignored the request: almost always a wrong
+  key (unauthenticated requests get no reply, by design).
+- `get --verified` sends a deliberately out-of-bounds request (value 0); the
+  refusal is signed and carries the active value. It shows up on the console
+  as a refused request.
+- `timeout` means core 1 did not answer within 5 ms; the tool then reads the
+  generation from the status to show the outcome.
+
+Fake board, for trying the tools without the CM5 or the encoder (the real
+`core/` code, virtual 1 ms cycles, UDP on 127.0.0.1):
+```sh
+make -C tests fake-board
+tests/build/fake_board --port 15002 --mode running --distance 0.03
+#   stdin: distance 0.08 | ack | quit      (--mode tripped stays in power-up)
+```
+
+### Operator console (`tools/se_bridge.py`, stdlib only)
+```sh
+tools/se_bridge.py                       # board 192.168.2.49:5002, events from ../run/serial.log, port 8765
+#   prints: se_bridge: open http://127.0.0.1:8765/#<32 hex digits>
+
+# without the board: fake board with a serial-style log, bridge reading that log
+make -C tests fake-board
+tests/build/fake_board --port 15002 --mode running --limits 10000 200000 --pos 150000 \
+    --distance 0.03 --log tests/build/fake-serial.log
+tools/se_bridge.py --board-host 127.0.0.1 --board-port 15002 --log tests/build/fake-serial.log
+#   fake board stdin: distance 0.08 | ack | stop | start | quit
+```
+Open **exactly the printed URL** in a browser on the same Mac. The page follows
+the Mac's light or dark appearance and loads nothing from the internet.
+
+![Operator console, running](img/console-running-light.png)
+
+What each section shows (all from the board, refreshed 10 times a second):
+
+| Section | Content |
+|---|---|
+| Header | Board address, build id, boot id, uptime; the pill says `Connected · 10 Hz` or how long the board has been silent |
+| Banner | **Running**, **Tripped: \<reason\>** (with the instruction to type `ack` on the serial console), or **Board not responding**; relay state and since when |
+| Position · SSI encoder | Position against the travel window. `LIMIT_MIN`/`LIMIT_MAX` come from the firmware itself (status v3); "untrusted" and no marker while the encoder is not trusted |
+| External encoder | Yaw, pitch, channel valid or not, rejected messages |
+| Cross-check | Distance, active tolerance and generation, margin (red when negative), 60 s chart with tripped time shaded |
+| Tolerance | Active value, new value with −/+ (0.005 rad), Apply, the bounds reported by the firmware, a line saying what the board will do with the value |
+| Events | Newest 50 events of the current boot from the serial log: trips, further faults, acknowledgements, tolerance changes and refusals, channel changes |
+| Diagnostics | Worst cycle and largest gap (from the log's STATUS line), set requests not applied, round trip, hash check |
+
+Rules the page follows:
+- **No acknowledge on the page.** Running again is only possible with `ack` at
+  the serial console; the page says so when tripped.
+- **Stale values are blanked.** After 1.5 s without a valid reply (bad hashes
+  count as none) the banner shows *Board not responding*, every board value
+  shows "—" and Apply is disabled. The board keeps protecting the axis anyway.
+- **Tightening below the present distance asks first** ("Tighten and Trip" /
+  "Cancel"; Cancel is the default and Esc cancels). Values outside the bounds
+  are not sent. Every request still goes through the board's apply rule.
+- **Events only from the current boot.** The bridge reads the last 512 KiB of
+  `../run/serial.log` (written by `tools/serialmon.py`) and lists only lines
+  after the boot-id line that matches the board's boot id. Otherwise the list
+  says why it is empty: log missing, log not updating for 10 s (is
+  `serialmon.py` running?), log from another boot, or no boot id yet.
+- Older firmware without status v3: the gauge says "Limits unavailable"; the
+  rest works on status v2.
+
+Checks: `python3 tests/tools/browser_check.py OUTDIR` drives the page in
+headless Chrome against the fake board (31 checks, screenshots);
+`python3 tests/tools/contrast_check.py` checks every colour pair (WCAG 4.5:1
+for text, 3:1 for symbols) in both appearances.
+
+How it is protected:
+- The bridge holds the key; the page never sees it. It listens on
+  `127.0.0.1` only, so nothing on the network can reach it.
+- `#<token>` is a random 128-bit token printed at start. The fragment never
+  leaves the browser; the page sends it as `X-SE-Token` on every API call.
+  Without it the API answers 403. This stops **other websites open in the
+  same browser** from using the bridge: they can send requests to
+  `127.0.0.1`, but they cannot know the token.
+- `Host` must be exactly `127.0.0.1:PORT`. A hostile site whose DNS name
+  re-points to 127.0.0.1 (DNS rebinding) sends its own name as `Host` and is
+  refused; `localhost:PORT` is refused too, so use the printed URL.
+- A POST must carry `Origin: http://127.0.0.1:PORT`, so a form or script on
+  another site cannot submit a change even if it guessed the token.
+- None of this replaces the board's own rules: a loosening while running is
+  refused by the board (`running`), whatever the page sends.
+
+### Fault-injection builds (task 6.6, never deploy normally)
+```sh
+make -C firmware clean && make -C firmware FAULT=hang-core1   # core 1 hangs 3 s after running
+make -C firmware clean && make -C firmware FAULT=hang-core0   # core 0 hangs 3 s after running
+cp firmware/kernel_2712.img ../tftpboot/k.img                 # then power-cycle, ack
+```
+Expected: (a) core 1 hang → the watchdog is no longer retriggered and the
+board resets within 1 s, relay off throughout; (b) core 0 hang → `net-stale`
+trip within 101 ms (relay off), then no watchdog retrigger → reset within 1 s.
+Always redeploy the normal build with `scripts/deploy.sh` afterwards.
+
+### Known Circle issue: core 1 start on the BCM2712 (fixed in the firmware)
+
+Circle's `CleanDataCache()` (circle/lib/synchronize64.cpp) encodes the L3 loop
+with cache level 1 (L2) instead of 2, so the BCM2712's 2 MiB L3 is never
+cleaned before `CMultiCoreSupport::Initialize()` starts the secondary cores.
+A secondary core starts with its MMU and caches off and reads Circle's shared
+objects from DRAM, so depending on memory layout it can read stale data and
+die before reporting in (`mcore: CPU core 1 did not start`). The firmware
+therefore cleans the kernel image, stacks and the first 64 MiB of heap to the
+point of coherency by address (`DC CVAC`) just before starting core 1
+(`firmware/kernel.cpp`). Worth reporting upstream.
+
+### Bring-up diagnostic builds
+
+| Build | Purpose |
+|---|---|
+| `make -C firmware DIAG=poll` | synchronous serial output: nothing is lost if the system halts |
+| `make -C firmware DIAG=nowd` | watchdog never started |
+| `make -C firmware DIAG=psci` | logs core 1's PSCI entry state before Circle starts it |
+| `make -C firmware DIAG=idle1` | core 1 idles instead of running the safety cycle |
+| `make -C firmware DIAG=extfe` | bench: external encoder expected at 192.168.2.44 on the frontend network |
+
+Load one without touching `k.img` from the `U-Boot>` prompt:
+`tftp 0x80000 diag.img; bootcircle 0x80000`. After a panic the firmware arms
+the watchdog, so the board returns to U-Boot on its own.
+
+### Results (fill in during bring-up)
+
+| Check | Date | Result |
+|---|---|---|
+| `bringup/hello` boots with multicore Circle (task 1.2) | 2026-11-25 | OK: TFTP 79664 B, "Circle 51 started on Compute Module 5 4GB", tick 1..10, halt |
+| Net devices: onboard = 0, USB adapter = 1, CDC-ECM; `ping 192.168.2.49` (1.3) | 2026-11-25 | OK: dev 0 = 2C:CF:67:DF:7F:72 (macb), dev 1 = 00:E0:4C:68:02:95 (Realtek RTL8156, "Selecting CDC Ethernet configuration 2"); ping 0 % loss, ~0.7 ms |
+| SINGLE_NIC fallback needed? | 2026-11-25 | No |
+| SSI positions stable, frame time ≈ 130 µs; 25 falling edges on a scope (6.2) | | |
+| Status bit S value on this encoder | | |
+| Worst-case cycle < 500 µs, no `overrun` in 10 min (6.3) | 2026-11-25 | OK: 13 min 51 s, `cyc_max=163us`, `gap_max=1000us` in all 835 status lines, no overrun/net-stale/mismatch, including a 1000 req/s XREQ flood (100 answered) |
+| Torn snapshots = 0 over 60 s (6.1) | 2026-11-25 | OK: 6000 XREQ at 100/s over 60 s, all hashes valid, `torn snapshots 0`, `events dropped 0` |
+| Status interface from the Mac (6.5) | 2026-11-25 | OK: hash, request id, state, yaw +0.500000 / pitch +0.125000 decoded, rtt 0.5–1.9 ms; console `ack` → `ack rejected: encoder-fault`; flood 1000/s → 100 answered |
+| External channel, bench build `DIAG=extfe` on the frontend network (6.4 code path; not yet on `eth0`) | 2026-11-25 | OK against libzmq 4.3.5 PUB: subscribed, 200 msg/s accepted, stop → `ext-timeout`, bad/range/299 B → rejected `format`/`range`/`size` (counted, channel stays valid), PUB closed → `ext-disconnected`, reconnect ≈ 1 s after the PUB returned |
+| Watchdog restart after a hang: does the board come back, or hang like U-Boot `reset`? (6.6) | 2026-11-25 | Comes back: panic handler armed the watchdog, board reset (`PM_RSTS 00001020`) into U-Boot without a power cycle |
+| Boot id differs across restarts (add-runtime-cross-tolerance 3.2) | 2026-11-25 | OK: 5 power cycles → `257EF03A`, `7DFC39CA`, `DC1773B3`, `FA574A79`, `CFBDA4CD`; RNG200 answered every time (4 hardware words + 5 counter samples) |
+| Runtime tolerance on the board, tripped (add-runtime-cross-tolerance 6.1) | 2026-11-25 | OK: default 0.100000/gen 0; set 0.05 → applied, gen 1, logged with `from 192.168.2.44`; set 0.20 while tripped → applied, still tripped; 0.6 → `out-of-bounds`; same datagram twice → `replay`; 1000 signed XSET/s → 10 answered, 990 rate-limited, `gap_max` 1000 µs, no overrun; after a power cycle 0.10/gen 0 and the old request → `bad-boot-id`; `frontend_check.py` v1 still valid |
+| Runtime tolerance while running: trip below the distance, loosening refused, page = `watch` (6.2) | | needs the encoder |
+| Operator console on the board, tripped (add-operator-console 5.1) | 2026-11-25 | OK: status v3 limits 10 000 / 200 000 and bounds 0.010 / 0.500 rad from the firmware; untrusted position without marker; power-up events of the current boot; 0.2 rad from the page applied while tripped, listed after 0.92 s; power cycle → "Board not responding" 1.98 s after the last reply (threshold since lowered to 1.5 s), event list emptied, then the new boot's events. Link-down `OSError` crash found and fixed |
+| Operator console while running (add-operator-console 5.2) | | needs the encoder |

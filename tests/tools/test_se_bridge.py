@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""add-runtime-cross-tolerance 5.1: tools/se_bridge.py against the fake board.
+Run from the repo root: python3 -m unittest -v tests/tools/test_se_bridge.py
+"""
+import http.client
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+FAKE = REPO / "tests" / "build" / "fake_board"
+BRIDGE = REPO / "tools" / "se_bridge.py"
+BOARD_PORT, HTTP_PORT = 15201, 18765
+
+
+def lan_addresses():
+    """Non-loopback IPv4 addresses of this Mac (best effort)."""
+    addrs = set()
+    for probe in ("192.168.2.49", "10.255.255.255", "8.8.8.8"):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((probe, 9))
+            a = s.getsockname()[0]
+            if not a.startswith("127.") and a != "0.0.0.0":
+                addrs.add(a)
+        except OSError:
+            pass
+        finally:
+            s.close()
+    return sorted(addrs)
+
+
+@unittest.skipUnless(FAKE.exists(), "build with: make -C tests fake-board")
+class BridgeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        key = os.path.join(cls.tmp.name, "key.bin")
+        with open(key, "wb") as f:
+            f.write(os.urandom(32))
+        cls.log = os.path.join(cls.tmp.name, "serial.log")
+        cls.board = subprocess.Popen([str(FAKE), "--port", str(BOARD_PORT), "--key", key, "--mode", "running",
+                                      "--distance", "0.03", "--limits", "10000", "200000", "--log", cls.log],
+                                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        cls.bridge = subprocess.Popen([sys.executable, str(BRIDGE), "--port", str(HTTP_PORT), "--board-host",
+                                       "127.0.0.1", "--board-port", str(BOARD_PORT), "--key", key,
+                                       "--log", cls.log],
+                                      stdout=subprocess.PIPE, text=True)
+        first = cls.bridge.stdout.readline()
+        cls.url = first.split("open ", 1)[1].strip()
+        cls.token = cls.url.split("#", 1)[1]
+        time.sleep(0.2)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.bridge.terminate()
+        cls.bridge.wait(timeout=5)
+        cls.board.stdin.write("quit\n")
+        cls.board.stdin.flush()
+        cls.board.wait(timeout=5)
+        cls.tmp.cleanup()
+
+    def req(self, method, path, headers=None, body=None, host=None):
+        c = http.client.HTTPConnection("127.0.0.1", HTTP_PORT, timeout=5)
+        c.putrequest(method, path, skip_host=True)
+        h = {"Host": host or f"127.0.0.1:{HTTP_PORT}"}
+        h.update(headers or {})
+        data = json.dumps(body).encode() if body is not None else None
+        if data is not None:
+            h["Content-Type"] = "application/json"
+            h["Content-Length"] = str(len(data))
+        for k, v in h.items():
+            c.putheader(k, v)
+        c.endheaders(data)
+        r = c.getresponse()
+        out = r.status, r.read(), dict(r.getheaders())
+        c.close()
+        return out
+
+    def test_url_format(self):
+        self.assertTrue(self.url.startswith(f"http://127.0.0.1:{HTTP_PORT}/#"))
+        self.assertEqual(len(self.token), 32)          # 128 bits, hex
+
+    def test_page_served_without_secrets(self):
+        st, body, hdr = self.req("GET", "/")
+        self.assertEqual(st, 200)
+        self.assertIn(b"<h1>Safety Monitor</h1>", body)
+        self.assertNotIn(self.token.encode(), body)
+        self.assertIn("default-src 'none'", hdr.get("Content-Security-Policy", ""))
+
+    def test_status_needs_token(self):
+        self.assertEqual(self.req("GET", "/api/status")[0], 403)
+        self.assertEqual(self.req("GET", "/api/status", {"X-SE-Token": "0" * 32})[0], 403)
+        st, body, _ = self.req("GET", "/api/status", {"X-SE-Token": self.token})
+        self.assertEqual(st, 200)
+        s = json.loads(body)
+        self.assertEqual(s["version"], 3)
+        self.assertTrue(s["ok"])
+        self.assertEqual(s["limits"], {"min": 10000, "max": 200000})
+        self.assertAlmostEqual(s["distance"], 0.03)
+
+    def test_foreign_host_rejected(self):
+        for host in ("evil.example:%d" % HTTP_PORT, "localhost:%d" % HTTP_PORT, "127.0.0.1"):
+            st, _, _ = self.req("GET", "/api/status", {"X-SE-Token": self.token}, host=host)
+            self.assertEqual(st, 403, host)
+        self.assertEqual(self.req("GET", "/", host="evil.example")[0], 403)
+
+    def test_post_checks(self):
+        good = {"X-SE-Token": self.token, "Origin": f"http://127.0.0.1:{HTTP_PORT}"}
+        self.assertEqual(self.req("POST", "/api/tol", {"X-SE-Token": self.token}, {"value": 0.05})[0], 403)
+        self.assertEqual(self.req("POST", "/api/tol", {"X-SE-Token": self.token, "Origin": "https://evil.example"},
+                                  {"value": 0.05})[0], 403)
+        self.assertEqual(self.req("POST", "/api/tol", {"Origin": good["Origin"]}, {"value": 0.05})[0], 403)
+        self.assertEqual(self.req("POST", "/api/tol", {"Origin": good["Origin"], "X-SE-Token": "x"},
+                                  {"value": 0.05})[0], 403)
+        self.assertEqual(self.req("POST", "/api/tol", good, {"value": "abc"})[0], 400)
+        st, body, _ = self.req("POST", "/api/tol", good, {"value": 0.06})
+        self.assertEqual(st, 200, body)
+        r = json.loads(body)
+        self.assertEqual(r["result"], "applied")
+        self.assertEqual(r["tolerance_urad"], 60000)
+        st, body, _ = self.req("POST", "/api/tol", good, {"value": 0.2})
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)["result"], "running")   # the board decides
+
+    def events(self):
+        st, body, _ = self.req("GET", "/api/events", {"X-SE-Token": self.token})
+        self.assertEqual(st, 200)
+        return json.loads(body)
+
+    def test_events_need_token_and_host(self):
+        self.assertEqual(self.req("GET", "/api/events")[0], 403)
+        self.assertEqual(self.req("GET", "/api/events", {"X-SE-Token": "0" * 32})[0], 403)
+        self.assertEqual(self.req("GET", "/api/events", {"X-SE-Token": self.token},
+                                  host="evil.example:%d" % HTTP_PORT)[0], 403)
+
+    def test_events_from_log(self):
+        r = self.events()
+        self.assertEqual(r["source"], "ok", r)
+        titles = [e["title"] for e in r["events"]]
+        self.assertIn("Trip: power-up", titles)
+        self.assertIn("Acknowledged: running", titles)
+        # a new event shows up within 1 s of being logged
+        good = {"X-SE-Token": self.token, "Origin": f"http://127.0.0.1:{HTTP_PORT}"}
+        st, _, _ = self.req("POST", "/api/tol", good, {"value": 0.07})
+        self.assertEqual(st, 200)
+        t0 = time.monotonic()
+        seen = False
+        while time.monotonic() - t0 < 1.0 and not seen:
+            seen = any(e["title"].startswith("Tolerance") and "0.070000" in e["title"]
+                       for e in self.events()["events"])
+            time.sleep(0.05)
+        self.assertTrue(seen, "TOL event not listed within 1 s")
+        newest = self.events()["events"][0]
+        self.assertIsNotNone(newest["time"])
+        self.assertLess(abs(newest["time"] - time.time()), 3.0)
+
+    def test_not_reachable_on_lan(self):
+        addrs = lan_addresses()
+        if not addrs:
+            self.skipTest("no LAN address on this Mac")
+        for a in addrs:
+            with self.assertRaises(OSError, msg=a):
+                socket.create_connection((a, HTTP_PORT), timeout=1).close()
+
+
+@unittest.skipUnless(FAKE.exists(), "build with: make -C tests fake-board")
+class OtherBootTest(unittest.TestCase):
+    """The board restarts with a new boot id, but the bridge still reads the old log."""
+
+    def test_other_boot(self):
+        with tempfile.TemporaryDirectory() as d:
+            key = os.path.join(d, "key.bin")
+            with open(key, "wb") as f:
+                f.write(os.urandom(32))
+            old_log, new_log = os.path.join(d, "old.log"), os.path.join(d, "new.log")
+            port, http_port = 15202, 18767
+
+            def board(boot, log):
+                p = subprocess.Popen([str(FAKE), "--port", str(port), "--key", key, "--mode", "tripped",
+                                      "--boot-id", boot, "--log", log], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, text=True)
+                p.stdout.readline()
+                return p
+
+            def stop(p):
+                p.stdin.write("quit\n")
+                p.stdin.flush()
+                p.wait(timeout=5)
+
+            b1 = board("11111111", old_log)
+            br = subprocess.Popen([sys.executable, str(BRIDGE), "--port", str(http_port), "--board-host", "127.0.0.1",
+                                   "--board-port", str(port), "--key", key, "--log", old_log],
+                                  stdout=subprocess.PIPE, text=True)
+            token = br.stdout.readline().split("#", 1)[1].strip()
+            try:
+                time.sleep(0.3)
+
+                def events():
+                    c = http.client.HTTPConnection("127.0.0.1", http_port, timeout=5)
+                    c.request("GET", "/api/events", headers={"X-SE-Token": token, "Host": f"127.0.0.1:{http_port}"})
+                    out = json.loads(c.getresponse().read())
+                    c.close()
+                    return out
+
+                self.assertEqual(events()["source"], "ok")
+                stop(b1)
+                b2 = board("22222222", new_log)       # restarted; its lines go to a log the bridge doesn't read
+                try:
+                    time.sleep(2.5)                   # past the bridge's status cache
+                    r = events()
+                    self.assertEqual(r["source"], "other-boot", r)
+                    self.assertEqual(r["log_boot_id"], "11111111")
+                    self.assertEqual(r["board_boot_id"], 0x22222222)
+                    self.assertEqual(r["events"], [])
+                finally:
+                    stop(b2)
+            finally:
+                br.terminate()
+                br.wait(timeout=5)
+
+
+class LinkDownTest(unittest.TestCase):
+    """Board powered off: the Mac's link drops and sendto raises OSError."""
+
+    def test_oserror_is_protocol_error(self):
+        sys.path.insert(0, str(REPO / "tools"))
+        import se_protocol as sp
+
+        class DeadSocket:
+            def sendto(self, *a):
+                raise OSError(64, "Host is down")
+
+            def close(self):
+                pass
+
+        c = sp.Client("192.168.2.49", 5002)
+        c.sock.close()
+        c.sock = DeadSocket()
+        with self.assertRaises(sp.ProtocolError) as cm:
+            c.status(3)
+        self.assertIn("Host is down", str(cm.exception))
+
+    def test_events_empty_while_board_silent(self):
+        sys.path.insert(0, str(REPO / "tools"))
+        import se_bridge
+        import se_protocol as sp
+
+        class Down:
+            def status(self, version):
+                raise sp.ProtocolError("cannot reach 192.168.2.49:5002: Host is down")
+
+        b = se_bridge.Bridge(18797, "127.0.0.1", 1, bytes(range(32)), log_path=__file__)
+        b.client = Down()
+        b.last_status = (time.monotonic() - 5.0, {"boot_id": 1, "uptime_ms": 1000})   # seen 5 s ago
+        r = b.events()
+        self.assertEqual(r["source"], "board-not-responding")
+        self.assertEqual(r["events"], [])
+
+
+class V2FallbackTest(unittest.TestCase):
+    """Older firmware without v3: the bridge falls back to v2, limits unavailable."""
+
+    def test_fallback_and_retry(self):
+        sys.path.insert(0, str(REPO / "tools"))
+        import se_bridge
+        import se_protocol as sp
+
+        class OldBoard:
+            calls = []
+
+            def status(self, version):
+                self.calls.append(version)
+                if version == 3:
+                    raise sp.ProtocolError("no status reply")
+                return {"version": 2, "boot_id": 1, "uptime_ms": 5, "state": "tripped"}
+
+        b = se_bridge.Bridge(18799, "127.0.0.1", 1, bytes(range(32)))
+        b.client = OldBoard()
+        s = b.status()
+        self.assertTrue(s["ok"])
+        self.assertIsNone(s["limits"])
+        self.assertEqual(OldBoard.calls, [3, 2])
+        b.status()
+        self.assertEqual(OldBoard.calls, [3, 2, 2])        # no v3 attempt until the retry time
+        b.v3_retry_at = 0
+        b.status()
+        self.assertEqual(OldBoard.calls, [3, 2, 2, 3, 2])  # retried v3, still absent
+
+    def test_board_down_raises(self):
+        sys.path.insert(0, str(REPO / "tools"))
+        import se_bridge
+        import se_protocol as sp
+
+        class Down:
+            def status(self, version):
+                raise sp.ProtocolError("no status reply")
+
+        b = se_bridge.Bridge(18798, "127.0.0.1", 1, bytes(range(32)))
+        b.client = Down()
+        with self.assertRaises(sp.ProtocolError):
+            b.status()
+        self.assertTrue(b.v3)          # a dead board is not mistaken for old firmware
+
+
+if __name__ == "__main__":
+    unittest.main()

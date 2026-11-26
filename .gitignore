@@ -1,0 +1,35 @@
+# Build outputs (host and firmware)
+*.o
+*.d
+*.elf
+*.lst
+*.map
+*.img
+build/
+tests/build/
+
+# Secrets: never commit. The tolerance HMAC key and its generated C include.
+secrets/
+firmware/tol_key.inc
+*.key
+*.pem
+tol_key.bin
+
+# Python
+tools/.venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Runtime output (serial logs, FIFOs) if run from inside the repo
+run/
+*.log
+
+# Editors and macOS
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# Claude Code per-user settings (shared skills under .claude/skills are kept)
+.claude/settings.local.json

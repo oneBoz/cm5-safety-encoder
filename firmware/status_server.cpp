@@ -1,0 +1,108 @@
+// firmware/status_server.cpp
+#include "firmware/status_server.h"
+#include "firmware/tol_key.h"
+#include "core/config.h"
+#include "core/monitor.h"
+#include <circle/logger.h>
+#include <circle/net/in.h>
+#include <circle/sched/scheduler.h>
+#include <circle/timer.h>
+
+namespace se {
+
+static const char From[] = "status";
+static constexpr unsigned RESULT_WAIT_US = 5000;   // design D2
+static constexpr unsigned RESULT_POLL_US = 100;
+
+StatusServerTask::StatusServerTask(CNetSubSystem *net, uint32_t bootId)
+    : CTask(TASK_STACK_SIZE, TRUE), m_net(net), m_responder(cfg::STATUS_MAX_REPLIES_PER_S),
+      m_guard(bootId, kTolKey, sizeof kTolKey), m_torn(0), m_setTimeouts(0), m_ignoredLogged(0) {
+    SetName("status");
+}
+
+void StatusServerTask::HandleSet(CSocket &sock, const uint8_t *req, size_t len, const CIPAddress &from,
+                                 u16 port, const StatusSnapshot &snap) {
+    uint8_t ip[4];
+    from.CopyTo(ip);
+    uint32_t ignoredBefore = m_guard.rateLimited + m_guard.malformed + m_guard.authFailed;
+    SetGuard::Decision d = m_guard.Check(req, len, CTimer::GetClockTicks64());
+
+    if (d.action == SetGuard::Action::Ignore) {
+        // No reply. Log the first 10, then every 100th.
+        uint32_t ignored = ignoredBefore + 1;
+        if (ignored <= 10 || ignored % 100 == 0) {
+            CLogger::Get()->Write(From, LogWarning,
+                                  "XSET from %u.%u.%u.%u ignored, no reply (bad HMAC %u, malformed %u, "
+                                  "rate-limited %u)",
+                                  ip[0], ip[1], ip[2], ip[3], m_guard.authFailed, m_guard.malformed,
+                                  m_guard.rateLimited);
+        }
+        return;
+    }
+
+    TolChange c{d.result, snap.activeTolUrad, snap.activeTolUrad, snap.tolGeneration};
+    if (d.action == SetGuard::Action::Forward) {
+        uint32_t seq = m_requester.Post(g_Shared.tolRequest, d.req.valueUrad);
+        bool answered = false;
+        for (unsigned waited = 0; waited <= RESULT_WAIT_US; waited += RESULT_POLL_US) {
+            if (TolRequester::Poll(g_Shared.tolResult, seq, &c)) {
+                answered = true;
+                break;
+            }
+            CScheduler::Get()->usSleep(RESULT_POLL_US);
+        }
+        if (!answered) {
+            // Outcome unknown: the request is not withdrawn (design D2).
+            c = TolChange{TolResult::Timeout, snap.activeTolUrad, snap.activeTolUrad, snap.tolGeneration};
+            m_setTimeouts++;
+        }
+        m_guard.CountResult(c.result);
+    }
+
+    uint8_t ack[XSAK_SIZE];
+    BuildXsak(XsakReply{c.result, m_guard.BootId(), d.req.counter, c.activeUrad, c.generation}, kTolKey,
+              sizeof kTolKey, ack);
+    sock.SendTo(ack, sizeof ack, 0, from, port);
+
+    char line[160];
+    FormatTolChange((uint64_t)snap.uptimeMs * 1000, d.req.valueUrad, c, ip, line, sizeof line);
+    CLogger::Get()->Write("safety", c.result == TolResult::Applied ? LogNotice : LogWarning, "%s", line);
+}
+
+void StatusServerTask::Run() {
+    CSocket sock(m_net, IPPROTO_UDP);
+    if (sock.Bind(cfg::STATUS_PORT) != 0) {
+        CLogger::Get()->Write(From, LogError, "cannot bind UDP port %u", cfg::STATUS_PORT);
+        return;
+    }
+    CLogger::Get()->Write(From, LogNotice, "status interface on UDP port %u (XREQ v1/v2, XSET)",
+                          cfg::STATUS_PORT);
+
+    SnapshotBox box{};
+    box.s.tripped = true;                 // until core 1 has published a cycle
+    box.s.reason = TripReason::PowerUp;
+    box.s.activeTolUrad = cfg::CROSS_TOL_URAD;
+    uint8_t req[128];
+    uint8_t rsp[XRSP_MAX_SIZE];
+    for (;;) {
+        CIPAddress from;
+        u16 port = 0;
+        int n = sock.ReceiveFrom(req, sizeof req, 0, &from, &port);  // blocks this task only
+        if (n < 0) continue;
+        SnapshotBox fresh;
+        if (g_Shared.snapshot.Read(&fresh, 16)) {
+            if (fresh.cycleCopy != fresh.s.cycle) m_torn++;  // must never happen
+            else box = fresh;
+        }
+        if (n >= 4 && req[0] == 'X' && req[1] == 'S' && req[2] == 'E' && req[3] == 'T') {
+            HandleSet(sock, req, (size_t)n, from, port, box.s);
+            continue;
+        }
+        StatusExtras extras{m_guard.BootId(), m_guard.NotApplied()};
+        size_t len = m_responder.Handle(req, (size_t)n, box.s, cfg::BUILD_ID, extras,
+                                        CTimer::GetClockTicks64(), rsp);
+        if (len) sock.SendTo(rsp, (unsigned)len, 0, from, port);
+    }
+}
+
+} // namespace se

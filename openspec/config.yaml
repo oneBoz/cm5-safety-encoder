@@ -1,0 +1,54 @@
+schema: spec-driven
+
+context: |
+  Product: a position-limit safety monitor. A Raspberry Pi CM5 reads one
+  Pepperl+Fuchs AHM58N-0BAAAR0BN-1212 absolute multiturn encoder over SSI and
+  de-energises a relay output when the position leaves an allowed window or
+  when the encoder/firmware cannot be trusted.
+
+  Platform:
+  - Bare-metal C++17 on Circle (../circle, RASPPI=5, AARCH=64), no Linux.
+    Toolchain: Arm GNU 15.2.Rel1 aarch64-none-elf (~/opt/...). Build on macOS.
+  - Output image is kernel_2712.img, deployed as k.img over TFTP
+    (Mac 192.168.2.44 -> CM5 U-Boot 192.168.2.48) and started by `bootcircle`.
+  - Log/console: Circle CSerialDevice device 10 (Pi 5 debug UART), 115200 8N1.
+  - U-Boot `reset` hangs this board; restarts are manual power cycles.
+
+  Encoder (datasheet t155421): SSI, binary code, 12 bit multiturn + 12 bit
+  singleturn = 24 data bits MSB first, then 1 special/status bit (25 clocks).
+  RS-422 differential, optically isolated, clock 0.1-2 MHz, monoflop
+  Tm 10-30 us. Ring-slide (repeat transmission) available for error checks.
+  Supply 4.5-30 V DC, <=180 mA. No SIL/PL rating. CM5 GPIO is 3.3 V and goes
+  through an external RS-422 transceiver (user-supplied).
+
+  Safety stance: educational demonstrator, NOT a certified safety device.
+  Still apply IEC 61508 / ISO 13849 style practices: defined safe state,
+  fail-safe (de-energise-to-trip) output, diagnostics, latched trips.
+
+  Workflow is one-way: spec -> code -> host tests -> build -> deploy to board.
+  The board is never edited or configured by hand; everything it runs comes
+  from this repo.
+
+rules:
+  proposal:
+    - State the effect of the change on the safe state and on fault reaction
+    - Always state what is out of scope
+  specs:
+    - Every requirement that can detect a fault must say which fault, the
+      detection time bound, and the resulting output state
+    - Use concrete numbers (bits, microseconds, counts) not vague terms
+    - Scenarios must include at least one fault/negative case per requirement
+  design:
+    - Keep hardware access (GPIO, SSI bit-banging, timers) behind a thin
+      interface so the logic can be unit-tested on the Mac host
+    - List GPIO pin assignments and timing budgets explicitly
+  tasks:
+    - Each task must name how it is verified (host unit test, on-target
+      serial log check, or manual hardware check)
+    - Include a final task to build k.img and verify on the board via serial
+
+operations:
+  apply:
+    guidance:
+      - Run host unit tests before building the target image
+      - Never weaken a safety check to make a test pass; flag it instead

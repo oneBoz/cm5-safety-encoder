@@ -1,0 +1,278 @@
+// Fake board (add-runtime-cross-tolerance 4.2): the real core/ Monitor and
+// status/tolerance codecs, the real firmware/tol_exchange.h, driven by a
+// simulated SSI encoder and external channel, answering XREQ and XSET on a
+// UDP port. Lets the Mac tools be tested end to end without the encoder.
+//
+//   fake_board [--port 15002] [--key FILE] [--boot-id HEX]
+//              [--distance RAD] [--mode running|tripped] [--pos COUNTS]
+//              [--limits MIN MAX] [--log FILE]
+//
+// --mode running acknowledges automatically once both channels are valid;
+// tripped stays in power-up. --log appends serial-console lines in the
+// firmware's format (boot-id line, safety events, TOL lines, a STATUS line
+// per second, a diag line every 10 s), like tools/serialmon.py writes them.
+// Commands on stdin, one per line:
+//   distance RAD    set the yaw offset between the channels
+//   ack             operator acknowledgement
+//   stop / start    stop / resume answering UDP (board "not responding")
+//   quit
+// Safety-cycle time is virtual (exactly 1 ms per cycle, paced by the wall
+// clock), so the Mac's scheduler cannot cause overrun trips. Log lines match
+// the firmware's.
+#include "core/monitor.h"
+#include "core/status_codec.h"
+#include "core/text.h"
+#include "firmware/shared.h"
+#include "firmware/tol_exchange.h"
+#include "../fakes.h"
+
+#include <arpa/inet.h>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <netinet/in.h>
+#include <string>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+
+namespace {
+
+std::mutex g_logMutex;
+FILE *g_logFile = nullptr;
+const auto g_start = std::chrono::steady_clock::now();
+
+// One console line: stdout as before, and the serial-log file with the
+// Circle logger prefix "HH:MM:SS.cc source: ".
+void LogFrom(const char *source, const char *line) {
+    std::lock_guard<std::mutex> lk(g_logMutex);
+    std::printf("%s\n", line);
+    std::fflush(stdout);
+    if (g_logFile) {
+        long long cs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - g_start).count() / 10;
+        std::fprintf(g_logFile, "%02lld:%02lld:%02lld.%02lld %s: %s\n", cs / 360000, cs / 6000 % 60,
+                     cs / 100 % 60, cs % 100, source, line);
+        std::fflush(g_logFile);
+    }
+}
+void Log(const char *line) { LogFrom("safety", line); }
+
+struct Shared {
+    se::SeqlockMailbox<se::StatusSnapshot> snapshot;
+    se::SeqlockMailbox<se::TolRequestBox> tolRequest;
+    se::SeqlockMailbox<se::TolResultBox> tolResult;
+    std::atomic<uint32_t> ackRequests{0};
+    std::atomic<double> distance{0.0};
+    std::atomic<bool> stop{false};
+    std::atomic<bool> answering{true};
+};
+
+void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits) {
+    se::MonitorParams mp;
+    mp.limits = limits;
+    se::Monitor mon(mp);
+    se::TolApplier tol;
+    uint32_t cycles = 0;
+    uint64_t now = 1000000;
+    uint32_t heartbeat = 0, lastAck = 0;
+    uint64_t accepted = 0;
+    bool autoAcked = !autoAck;
+    auto next = std::chrono::steady_clock::now();
+    while (!sh.stop.load()) {
+        next += std::chrono::milliseconds(1);
+        std::this_thread::sleep_until(next);
+        if (std::chrono::steady_clock::now() - next > std::chrono::milliseconds(50)) {
+            next = std::chrono::steady_clock::now();   // resync after a long stall
+        }
+        now += 1000;   // virtual time: exactly one cycle
+        se::MonitorInputs in{};
+        in.nowUs = now;
+        in.ssi = setest::CleanFrame(pos);
+        in.ext.connected = true;
+        in.ext.hasSample = true;
+        in.ext.rxTimeUs = now - 300;
+        in.ext.yaw = se::SsiAngle(pos) + sh.distance.load();
+        in.ext.pitch = 0.0;
+        in.ext.accepted = ++accepted;
+        uint32_t ack = sh.ackRequests.load();
+        in.ackRequest = ack != lastAck;
+        lastAck = ack;
+        if (!autoAcked && mon.Tripped() && now > 1000000 + 10000) {
+            in.ackRequest = true;      // --mode running: acknowledge once at 10 ms
+            autoAcked = true;
+        }
+        in.heartbeat = ++heartbeat;
+
+        tol.Step(sh.tolRequest, sh.tolResult, [&mon](uint32_t urad) { return mon.SetTolerance(urad); });
+        se::MonitorOutputs out = mon.Step(in);
+        mon.CheckOutput(out.relay, &out);     // ideal relay: readback = command
+        out.snapshot.worstCycleUs = 40;
+        sh.snapshot.Write(out.snapshot);
+        char buf[220];
+        for (size_t i = 0; i < out.nEvents; i++) {
+            se::FormatEvent(out.events[i], buf, sizeof buf);
+            Log(buf);
+        }
+        if (++cycles % 1000 == 0) {           // once per second, like the firmware
+            se::FormatStatus(out.snapshot, (uint64_t)out.snapshot.uptimeMs * 1000, buf, sizeof buf);
+            Log(buf);
+        }
+    }
+}
+
+bool ReadKey(const char *path, uint8_t key[32]) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.read((char *)key, 32);
+    return f.gcount() == 32;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    int port = 15002;
+    const char *keyPath = "secrets/tol_key.bin";
+    uint32_t bootId = 0xFA4EB007u;
+    double distance = 0.0;
+    bool running = true;
+    uint32_t pos = 100000;                 // inside the default window
+    se::LimitParams limits;
+    const char *logPath = nullptr;
+    for (int i = 1; i + 1 < argc; i += 2) {
+        std::string a = argv[i];
+        if (a == "--port") port = std::atoi(argv[i + 1]);
+        else if (a == "--key") keyPath = argv[i + 1];
+        else if (a == "--boot-id") bootId = (uint32_t)std::strtoul(argv[i + 1], nullptr, 16);
+        else if (a == "--distance") distance = std::atof(argv[i + 1]);
+        else if (a == "--mode") running = std::string(argv[i + 1]) == "running";
+        else if (a == "--pos") pos = (uint32_t)std::strtoul(argv[i + 1], nullptr, 10);
+        else if (a == "--log") logPath = argv[i + 1];
+        else if (a == "--limits" && i + 2 < argc) {
+            limits.limitMin = std::atoll(argv[i + 1]);
+            limits.limitMax = std::atoll(argv[i + 2]);
+            i++;
+        }
+        else { std::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
+    }
+    if (logPath && !(g_logFile = std::fopen(logPath, "a"))) {
+        std::perror(logPath);
+        return 2;
+    }
+    uint8_t key[32];
+    if (!ReadKey(keyPath, key)) {
+        std::fprintf(stderr, "fake_board: cannot read 32-byte key from %s\n", keyPath);
+        return 2;
+    }
+
+    char line[220];
+    std::snprintf(line, sizeof line, "boot id %08X (fake board, 0 hardware random words, 0 samples)", bootId);
+    LogFrom("kernel", line);
+
+    static Shared sh;
+    sh.distance = distance;
+    std::thread safety(SafetyLoop, std::ref(sh), running, pos, limits);
+    std::thread input([] {
+        std::string cmd;
+        while (std::cin >> cmd) {
+            if (cmd == "distance") { double d; std::cin >> d; sh.distance = d; }
+            else if (cmd == "ack") { sh.ackRequests++; LogFrom("kernel", "console: ack requested"); }
+            else if (cmd == "stop") sh.answering = false;
+            else if (cmd == "start") sh.answering = true;
+            else if (cmd == "quit") break;
+        }
+        sh.stop = true;
+    });
+
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(s, (sockaddr *)&addr, sizeof addr) != 0) {
+        std::perror("bind");
+        return 1;
+    }
+    timeval tv{0, 100000};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    std::snprintf(line, sizeof line, "fake_board: UDP 127.0.0.1:%d, boot id %08X, mode %s, distance %.6f",
+                  port, bootId, running ? "running" : "tripped", distance);
+    {   // banner on stdout only (tests wait for it), not in the serial log
+        std::lock_guard<std::mutex> lk(g_logMutex);
+        std::printf("%s\n", line);
+        std::fflush(stdout);
+    }
+
+    se::StatusLimits statusLimits;
+    statusLimits.limitMin = (uint32_t)limits.limitMin;
+    statusLimits.limitMax = (uint32_t)limits.limitMax;
+    se::StatusResponder responder(100, statusLimits);
+    auto lastDiag = std::chrono::steady_clock::now();
+    se::SetGuard guard(bootId, key, 32);
+    se::TolRequester requester;
+    const char build[8] = {'F', 'A', 'K', 'E', 'B', 'R', 'D', '1'};
+    auto start = std::chrono::steady_clock::now();
+    auto nowUs = [&] {
+        return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+                   std::chrono::steady_clock::now() - start).count() + 1000000;
+    };
+    while (!sh.stop.load()) {
+        uint8_t req[128], rsp[se::XRSP_MAX_SIZE];
+        sockaddr_in from{};
+        socklen_t fl = sizeof from;
+        ssize_t n = recvfrom(s, req, sizeof req, 0, (sockaddr *)&from, &fl);
+        if (std::chrono::steady_clock::now() - lastDiag >= std::chrono::seconds(10)) {
+            lastDiag += std::chrono::seconds(10);
+            std::snprintf(line, sizeof line, "diag: boot id %08X, XSET forwarded %u, not applied %u", bootId,
+                          guard.forwarded, guard.NotApplied());
+            LogFrom("kernel", line);
+        }
+        if (n < 0 || !sh.answering.load()) continue;
+        se::StatusSnapshot snap{};
+        snap.tripped = true;
+        snap.reason = se::TripReason::PowerUp;
+        snap.activeTolUrad = se::cfg::CROSS_TOL_URAD;
+        sh.snapshot.Read(&snap, 16);
+        uint8_t ip[4];
+        std::memcpy(ip, &from.sin_addr.s_addr, 4);
+        if (n >= 4 && std::memcmp(req, "XSET", 4) == 0) {
+            se::SetGuard::Decision d = guard.Check(req, (size_t)n, nowUs());
+            if (d.action == se::SetGuard::Action::Ignore) {
+                std::snprintf(line, sizeof line, "XSET ignored, no reply (bad HMAC %u, malformed %u, rate-limited %u)",
+                              guard.authFailed, guard.malformed, guard.rateLimited);
+                LogFrom("status", line);
+                continue;
+            }
+            se::TolChange c{d.result, snap.activeTolUrad, snap.activeTolUrad, snap.tolGeneration};
+            if (d.action == se::SetGuard::Action::Forward) {
+                uint32_t seq = requester.Post(sh.tolRequest, d.req.valueUrad);
+                bool answered = false;
+                for (int w = 0; w <= 50 && !answered; w++) {
+                    answered = se::TolRequester::Poll(sh.tolResult, seq, &c);
+                    if (!answered) std::this_thread::sleep_for(std::chrono::microseconds(100));
+                }
+                if (!answered) c = se::TolChange{se::TolResult::Timeout, snap.activeTolUrad, snap.activeTolUrad,
+                                                 snap.tolGeneration};
+                guard.CountResult(c.result);
+            }
+            uint8_t ack[se::XSAK_SIZE];
+            se::BuildXsak(se::XsakReply{c.result, bootId, d.req.counter, c.activeUrad, c.generation}, key, 32, ack);
+            sendto(s, ack, sizeof ack, 0, (sockaddr *)&from, fl);
+            se::FormatTolChange((uint64_t)snap.uptimeMs * 1000, d.req.valueUrad, c, ip, line, sizeof line);
+            Log(line);
+            continue;
+        }
+        size_t len = responder.Handle(req, (size_t)n, snap, build, se::StatusExtras{bootId, guard.NotApplied()},
+                                      nowUs(), rsp);
+        if (len) sendto(s, rsp, len, 0, (sockaddr *)&from, fl);
+    }
+    safety.join();
+    input.detach();
+    close(s);
+    return 0;
+}

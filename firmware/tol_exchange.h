@@ -1,0 +1,70 @@
+// firmware/tol_exchange.h - tolerance set requests between the cores
+// (add-runtime-cross-tolerance, design D1/D2).
+//
+//   tolRequest  core 0 -> core 1   {seq, value}; one slot, the latest wins
+//   tolResult   core 1 -> core 0   {seq, TolChange} for the last applied seq
+//
+// Core 1 polls the request slot at the start of every cycle, before Step, and
+// handles each new seq exactly once. Core 0 posts one request, then polls the
+// result slot for that seq (at most 5 ms in the firmware). Each slot has a
+// single writer, so the seqlock mailboxes need no locks. Header-only so the
+// host stress test uses exactly this code.
+#ifndef SE_TOL_EXCHANGE_H
+#define SE_TOL_EXCHANGE_H
+
+#include <stdint.h>
+#include "core/monitor.h"
+#include "firmware/shared.h"
+
+namespace se {
+
+struct TolRequestBox {
+    uint32_t seq;          // 0 = no request yet
+    uint32_t valueUrad;
+};
+
+struct TolResultBox {
+    uint32_t  seq;
+    TolChange change;
+};
+
+// Core 0 side.
+class TolRequester {
+public:
+    uint32_t Post(SeqlockMailbox<TolRequestBox> &box, uint32_t valueUrad) {
+        if (++m_seq == 0) m_seq = 1;
+        box.Write(TolRequestBox{m_seq, valueUrad});
+        return m_seq;
+    }
+    // True (and *c filled) once core 1 has answered request 'seq'.
+    static bool Poll(const SeqlockMailbox<TolResultBox> &box, uint32_t seq, TolChange *c) {
+        TolResultBox r;
+        if (!box.Read(&r, 4) || r.seq != seq) return false;
+        *c = r.change;
+        return true;
+    }
+
+private:
+    uint32_t m_seq = 0;
+};
+
+// Core 1 side. apply(valueUrad) -> TolChange is Monitor::SetTolerance.
+class TolApplier {
+public:
+    template <typename Apply>
+    bool Step(const SeqlockMailbox<TolRequestBox> &req, SeqlockMailbox<TolResultBox> &res, Apply apply) {
+        TolRequestBox r;
+        if (!req.Read(&r, 4)) return false;   // mid-write: try again next cycle
+        if (r.seq == 0 || r.seq == m_last) return false;
+        m_last = r.seq;
+        res.Write(TolResultBox{r.seq, apply(r.valueUrad)});
+        return true;
+    }
+
+private:
+    uint32_t m_last = 0;
+};
+
+} // namespace se
+
+#endif
