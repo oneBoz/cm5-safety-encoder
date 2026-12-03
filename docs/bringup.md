@@ -2,7 +2,9 @@
 
 How to wire, build, deploy, run and test the CM5 position-limit monitor
 (change `add-ssi-position-limit-monitor`). For the Mac↔CM5 links (serial, TFTP,
-U-Boot) see `../docs/mac-cm5-connections.md` in the workspace.
+U-Boot) see `../docs/mac-cm5-connections.md` in the workspace. To set up a
+station step by step, see [setup-mac.md](setup-mac.md) (development and
+release) and [setup-windows.md](setup-windows.md) (validation and production).
 
 > Educational demonstrator, **not** a certified safety device. The safe state
 > is *relay de-energised*; every trip is latched; the board starts tripped.
@@ -310,7 +312,7 @@ Rules the page follows:
   "Cancel"; Cancel is the default and Esc cancels). Values outside the bounds
   are not sent. Every request still goes through the board's apply rule.
 - **Events only from the current boot.** The bridge reads the last 512 KiB of
-  `../run/serial.log` (written by `tools/serialmon.py`) and lists only lines
+  `../run/serial.log` (written by `tools/host/serialmon.py`) and lists only lines
   after the boot-id line that matches the board's boot id. Otherwise the list
   says why it is empty: log missing, log not updating for 10 s (is
   `serialmon.py` running?), log from another boot, or no boot id yet.

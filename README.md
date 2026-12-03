@@ -24,10 +24,15 @@ formats, calibration and test results are in
 | `firmware/` | Circle application: the safety cycle on core 1, network and status server on core 0 |
 | `tests/` | Host unit tests, golden vectors, interop and stress tests, the fake board, Python tool tests |
 | `tools/` | Mac tools: tolerance CLI `se_tol.py`, operator console `se_bridge.py`, encoder simulator |
-| `tools/host/` | Board helpers: serial console daemon `serialmon.py`, TFTP server `tftpd.py` |
+| `tools/host/` | Board helpers: serial console daemon `serialmon.py` (macOS and Windows), TFTP server `tftpd.py` |
 | `scripts/` | `deploy.sh` (tests, then build, then install), tolerance key generation |
 | `openspec/` | Specs and change proposals. The workflow is spec, then code, then host tests, then build, then deploy. |
-| `docs/` | Bring-up guide and screenshots |
+| `docs/` | Bring-up guide, station setup guides, screenshots |
+
+**Setting up a station:** [docs/setup-mac.md](docs/setup-mac.md) covers the
+Mac, which develops, builds and releases. [docs/setup-windows.md](docs/setup-windows.md)
+covers the Windows operator station, which validates and runs the board in
+production.
 
 ## 1. Try it without hardware (about 2 minutes)
 
@@ -137,12 +142,14 @@ make -C tests interop         # ZMTP against real libzmq (needs the venv above)
    tools/.venv/bin/python tools/host/serialmon.py  # Debug Probe -> ../run/serial.log
    ```
 
-   Watch the console with `tail -f ../run/serial.log`.
+   The serial monitor finds the Debug Probe by its USB ID (`--port` to
+   override). Watch the console with `tail -f ../run/serial.log`.
 2. **Power-cycle the CM5.** U-Boot loads `k.img`. Never use U-Boot `reset`:
    it hangs this board.
 3. The console shows `TRIP power-up`. With the encoders wired and agreeing,
-   type `ack` to run: `echo ack > ../run/serial.in`. If the board refuses,
-   the console says why, for example `ack rejected: over-limit`.
+   type `ack` and Enter in the serial monitor's window, or from any terminal:
+   `echo ack > ../run/serial.in`. If the board refuses, the console says why,
+   for example `ack rejected: over-limit`.
 4. Open the operator console: `tools/se_bridge.py`. By default it talks to
    the board at `192.168.2.49:5002` and reads events from
    `../run/serial.log`.
