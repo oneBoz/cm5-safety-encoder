@@ -21,20 +21,30 @@ Reference material stays where it is:
 ```
   MAC (this guide)                         WINDOWS PC (setup-windows.md)
   - edit core/config.h, specs, code        - never builds
-  - host tests, firmware build             - boots the CM5 over TFTP
-  - produces a release folder  ----------> - checks and installs the release
-  - holds the tolerance key   -- once ---> - runs the validation checklist
-  - bench station (optional)               - production: serial console, ack,
-                                             operator console
+  - host tests, firmware build             - checks a release, flashes it
+  - produces a release folder  ----------> - runs the validation checklist
+  - holds the tolerance key   -- once ---> - production: serial console, ack,
+  - bench station (optional)                 operator console
 ```
 
-The CM5's U-Boot fetches `k.img` over TFTP from **`192.168.2.44`**, on the
-cable plugged into the CM5's USB Ethernet adapter. Its settings are fixed
-and never changed. Whichever station has that address and cable boots the
-board, so **only one station may be on the boot cable at a time**.
+The CM5 boots **its own image from its eMMC**: U-Boot loads
+`safety-encoder.img` from the eMMC's boot partition at every power-up. No
+station and no cable can change what it runs. A station changes the image
+only by **flashing** it with `tools/host/flash.py`, which catches U-Boot's
+prompt over the Debug Probe, fetches the image over TFTP from `192.168.2.44`,
+and verifies it before it replaces the old one (the previous image is kept
+for rollback).
 
-If no station is serving `k.img`, the board stops in U-Boot. The safety
-firmware never starts, so the relay is never energised.
+The board is shared with other projects, and its boot partition holds their
+files too. The tools only ever write, rename or remove `safety-encoder.*`
+files. The one change to U-Boot's settings, from TFTP boot to eMMC boot, was
+made once by `tools/host/emmc_switch.py` and is recorded in
+[board/](board/) (§10 says how to undo it).
+
+If the eMMC has no `safety-encoder.img`, the board stops at `U-Boot>`. The
+safety firmware never starts, so the relay is never energised. With an image
+but no station, the board boots and stays tripped: `ack` needs the serial
+console.
 
 ## 2. Prerequisites
 
@@ -67,7 +77,7 @@ must look like this:
 CM5/
   circle/          Circle, multicore build
   safety-encoder/  this repo (secrets/tol_key.bin is git-ignored)
-  tftpboot/        what the TFTP server serves; k.img when the Mac is the station
+  tftpboot/        scripts/deploy.sh stages k.img here; flash.py --image takes it from here
   run/             serial.log and serial.in, written by the serial monitor
   releases/        one folder per release (section 7)
 ```
@@ -86,7 +96,9 @@ ifconfig en7 | grep -E "inet |status"                    # expect inet 192.168.2
 ```
 
 If the macOS firewall is on, allow incoming connections for Python when
-asked. That covers TFTP (UDP 69) and the simulator (TCP 5556).
+asked. That covers TFTP (UDP 69), which `flash.py` serves only while it
+flashes, and the simulator (TCP 5556). The boot cable is needed only while
+flashing and for the operator console; the board boots without it.
 
 ## 5. Wiring
 
@@ -134,11 +146,19 @@ A value that breaks a rule fails the build, which `tests/config_check.sh`
 proves for each rule. Commit the change; a release is always built from a
 commit.
 
-> **Known issue (open):** several host tests (`test_limit_monitor.cpp`,
-> `test_monitor.cpp`, `test_status_v3.cpp`) assert against the placeholder
-> window 10000/200000 instead of the configured one. With other limits,
-> `make -C tests` fails, so `deploy.sh` refuses to build. Until the tests
-> are fixed, a release with commissioned limits cannot be produced.
+To see a rule work, give it a bad value on the command line; the build
+must fail and say why:
+
+```sh
+cd tests && ./config_check.sh      # tries YAW_SIGN=0 and 2, a reversed window, ... : each must fail
+```
+
+> **Known issue (open, separate follow-up change):** several host tests
+> (`test_limit_monitor.cpp`, `test_monitor.cpp`, `test_status_v3.cpp`) assert
+> against the placeholder window 10000/200000 instead of the configured one.
+> With other limits, `make -C tests` fails, so `deploy.sh` refuses to build.
+> Until that change lands, a release with commissioned limits cannot be
+> produced. Never edit or skip those tests to get a release out.
 
 ## 7. Release
 
@@ -196,10 +216,22 @@ station on a USB stick or another direct copy. [setup-windows.md](setup-windows.
 - **The key is inside `k.img`**, so treat the release folder as sensitive
   ([bringup.md](bringup.md) §4.1).
 
-**Using the Mac as the station** for a release: copy `k.img` into
-`../tftpboot/` as `k.img.new`, then `mv -f ../tftpboot/k.img.new ../tftpboot/k.img`.
-`scripts/deploy.sh` without `DEPLOY_DIR` does exactly this for day-to-day
-development.
+**Flashing a release on the bench** (the Mac as the station, boot cable in
+the CM5's USB adapter, Mac at `192.168.2.44`):
+
+```sh
+# 1. Stop the serial monitor and any tftpd.py: flash.py needs the probe and UDP 69.
+pkill -f tools/host/serialmon.py; pkill -f tools/host/tftpd.py
+
+# 2. Flash. It checks SHA256SUMS first, then asks you to power-cycle the CM5.
+tools/.venv/bin/python tools/host/flash.py --release "$REL"
+
+# 3. Restart the serial monitor (§9).
+```
+
+It ends with `DONE: the board runs <build ID>`; the board is tripped and
+needs `ack`. Anything else is a `STOP at <step>` (§11): the old image is
+still in place.
 
 ## 8. Validation
 
@@ -210,54 +242,111 @@ release never reaches the station:
 
 1. `make -C tests`, `make -C tests pytools`, `make -C tests interop` and
    `make -C tests stress` all pass.
-2. Boot the release on the bench (§9) and check these rows of the
+2. Flash the release on the bench (§7) and check these rows of the
    checklist:
-   - **V1**: build ID in the boot line, `TRIP power-up`;
+   - **V1**: build ID in the boot line, `TRIP power-up`, no TFTP request;
+     `emmc_switch.py --check` reports no difference;
    - **V3**: `ack` refused with the external encoder stopped;
-   - **V10**: the operator console shows this boot's events.
+   - **V10**: the operator console shows this boot's events;
+   - **V13**: `flash.py --rollback` boots the previous build ID; flash the
+     release again and its build ID boots.
 
 ## 9. Operation (bench)
 
-As in [README.md](../README.md) §3:
+As in [README.md](../README.md) §3. No TFTP server is needed: the board boots
+the flashed image by itself.
 
 ```sh
-python3 tools/host/tftpd.py                       # terminal 1: serves ../tftpboot
-tools/.venv/bin/python tools/host/serialmon.py    # terminal 2: type `ack` here
-tail -f ../run/serial.log                         # terminal 3: the console
-tools/se_bridge.py                                # terminal 4: open the printed URL
+tools/.venv/bin/python tools/host/serialmon.py    # terminal 1: type `ack` here
+tail -f ../run/serial.log                         # terminal 2: the console
+tools/se_bridge.py                                # terminal 3: open the printed URL
 ```
+
+Power-cycle the CM5. The log shows the build ID and `TRIP power-up`; run the
+checks, then type `ack`. Never use U-Boot `reset`: it hangs this board.
 
 The serial monitor finds the Debug Probe by its USB ID. Give `--port` only if
 there are several probes. Running it in the background (`... serialmon.py &`)
 also works. Input then goes through the named pipe:
 `echo ack > ../run/serial.in`.
 
-Power-cycle the CM5. Never use U-Boot `reset`: it hangs this board.
+**Day-to-day development** builds and flashes the working tree:
+
+```sh
+scripts/deploy.sh                                                  # tests, build, stages ../tftpboot/k.img
+VER=$(sed -n 's/.*BUILD_ID\[9\] = "\(.*\)";/\1/p' core/config.h)
+pkill -f tools/host/serialmon.py
+tools/.venv/bin/python tools/host/flash.py --image ../tftpboot/k.img --build-id "$VER"
+```
+
+`--build-id` is what the image says in its boot line; the flash stops if the
+board reports another one. Add `--wait 300` if you need more than 60 s to
+reach the power switch.
+
+**Diagnostic and fault-injection images** (for example V12's
+`fault-hang-core1.img`) are never flashed. Run them from RAM, by hand:
+
+1. Put the image in `../tftpboot/` (never as `k.img` or `test.img`) and start
+   `python3 tools/host/tftpd.py`.
+2. Start the serial monitor in the foreground, power-cycle, and type any key
+   and Enter within 3 s of `Hit any key to stop autoboot`.
+3. At `U-Boot>` type `tftp 0x80000 fault-hang-core1.img; bootcircle 0x80000`.
+4. Stop `tftpd.py` when done. The next power-cycle boots the flashed image
+   again.
 
 ## 10. Maintenance
 
-- **New release:** change `BUILD_ID`, commit, then follow §7. The station
-  keeps the previous image for rollback.
+- **New release:** change `BUILD_ID`, commit, then follow §7. Flashing keeps
+  the previous image on the eMMC as `safety-encoder.prev`.
+- **Rollback** to the previous image, with the serial monitor stopped:
+  `tools/.venv/bin/python tools/host/flash.py --rollback`, then power-cycle
+  when asked. It swaps `safety-encoder.img` and `safety-encoder.prev` and
+  reports the build ID that boots; running it again swaps them back.
 - **Replacing the tolerance key:**
   1. Run `scripts/gen_tol_key.sh --force`.
   2. Make a new release (§7). The old image still holds the old key.
   3. Give the station the new key together with that release. Until both
      are installed, the station's tools get no answer to tolerance changes:
      unsigned requests are ignored by design.
+  4. After flashing, the old key is still in `safety-encoder.prev`. Flash
+     the new release a second time to replace it.
 - **Toolchain or Circle update:** rebuild Circle (`./makeall clean && ./makeall`),
   then run the full §8 bench check before the next release.
+- **Checking the switch:** `tools/.venv/bin/python tools/host/emmc_switch.py --check`
+  (serial monitor stopped, power-cycle when asked) compares `bootcmd` and
+  `web_enable` with [board/uboot-env-after.txt](board/uboot-env-after.txt),
+  then lets the board boot. Other projects share the board and may change
+  its settings.
+- **Reverting the switch** (back to TFTP autoboot), only when the board
+  leaves this project or its other users need TFTP boot back, and after
+  telling them: `tools/.venv/bin/python tools/host/emmc_switch.py --revert`.
+  It restores both settings from
+  [board/uboot-env-before.txt](board/uboot-env-before.txt). To switch again
+  later, move the two files in `docs/board/` aside (the script refuses while
+  `uboot-env-before.txt` exists), flash, then run
+  `emmc_switch.py --release <folder>`.
 
 ## 11. Troubleshooting
 
 | Symptom | Likely cause | Check / fix |
 |---|---|---|
-| No `RRQ k.img` in the TFTP log | cable in the IO board's RJ45 instead of the CM5's USB adapter; Mac not at `.44`; another station on the boot cable | move the cable; `ifconfig`; only one station on the cable |
-| Board stops at `U-Boot>` | no `k.img` in `../tftpboot/`, or the TFTP server isn't running | start `tftpd.py`; check the folder; `run circle_boot_tftp` at the prompt |
-| U-Boot web loader starts instead | `test.img` in `../tftpboot/` | remove it, power-cycle |
-| Serial log shows `waiting for the Raspberry Pi Debug Probe` | probe unplugged | `tools/.venv/bin/python -m serial.tools.list_ports -v`; reseat the USB cable |
-| Serial log shows `cannot open … (in use by another program?)` | `screen` or a second monitor holds the port | close it: only one program may own the probe |
+| Board stops at `U-Boot>` at power-up | no `safety-encoder.img` on the eMMC (never flashed, or a power cut during a flash's renames) | flash again (§7): it reports and completes an interrupted rename |
+| Board asks for a file over the network at power-up | the switch was reverted, or another project changed `bootcmd` | `emmc_switch.py --check`; talk to the board's other users |
+| `STOP at serial port: Debug Probe not found` | probe unplugged | `tools/.venv/bin/python -m serial.tools.list_ports -v`; reseat the USB cable |
+| `STOP at serial port: cannot open … in use by another program?` | the serial monitor or `screen` holds the probe | stop it: one program owns the probe at a time |
+| `STOP at release: …` | `k.img` doesn't match `SHA256SUMS`, or a file is missing | nothing was sent; copy the release folder again |
+| `STOP at TFTP server: cannot listen on UDP 69` | `tftpd.py` is still running | stop it, run `flash.py` again |
+| `STOP at U-Boot countdown: no 'Hit any key…'` | the board was not power-cycled in time, or it is off, or the UART lead is loose | nothing was sent; run again with `--wait 300` and power-cycle when asked |
+| `STOP at TFTP transfer` | boot cable in the IO board's RJ45 instead of the CM5's USB adapter; Mac not at `.44`; firewall blocks Python | move the cable; `ifconfig`; allow Python; the old image is unchanged |
+| `STOP at TFTP CRC-32` | the image arrived damaged | run again; the old image is unchanged |
+| `STOP at write new image` or `read back new image` | eMMC write failed or boot partition full | the bad `.new` was removed and the old image is unchanged; check free space with the board's other users |
+| `STOP at keep previous image`, `install new image` or `read back installed image` | the renames failed | run `flash.py` again: it reports the files it finds and completes the renames |
+| `STOP at boot: the board runs X, expected Y` | `--build-id` doesn't match the image, or `BUILD_ID` wasn't changed | check `core/config.h` and the boot line; use `--rollback` if needed |
+| `STOP at rollback: no safety-encoder.prev` | only one image was ever flashed | nothing to roll back to |
+| `STOP at guard: refusing …` | a bug in the script: it tried a command or file name it may not use | nothing was sent for that command; report it |
+| Serial log shows `waiting for the Raspberry Pi Debug Probe` | probe unplugged | reseat the USB cable |
 | Only `\0` bytes in the log | board off, or the UART lead is loose | check power and the lead |
 | `ack` typed, nothing in the log | monitor started in the background: terminal input is off | use `echo ack > ../run/serial.in`, or run it in the foreground |
 | Board frozen after `reset` | known: `reset` hangs this board | power-cycle instead |
 | Operator console: "serial log is from another boot" | monitor started after the board's boot line | normal after restarting the monitor; the next boot fixes it |
-| `deploy: REFUSED` | a test, the build, the key or the multicore check failed | the line above says which; nothing was deployed |
+| `deploy: REFUSED` | a test, the build, the key or the multicore check failed | the line above says which; nothing was staged |

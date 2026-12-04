@@ -47,10 +47,10 @@ pytools: fake-board | $(BUILD)
 	    interop/xset_check.cpp $(ROOT)/core/status_codec.cpp $(ROOT)/core/hmac_sha256.cpp \
 	    $(ROOT)/core/sha256.cpp $(ROOT)/core/types.cpp
 	cd $(ROOT) && python3 -m unittest -v tests/tools/test_se_protocol.py tests/tools/test_se_tol_e2e.py tests/tools/test_se_bridge.py tests/tools/test_fake_board.py tests/tools/test_se_events.py
-	@# The serial monitor needs pyserial, which lives in the venv.
+	@# The serial monitor, flash.py and emmc_switch.py need pyserial, which lives in the venv.
 	@cd $(ROOT) && tools/.venv/bin/python -c "import serial" 2>/dev/null || { \
 	    echo "FAIL pyserial missing: python3 -m venv tools/.venv && tools/.venv/bin/pip install -r tools/requirements.txt"; exit 1; }
-	cd $(ROOT) && tools/.venv/bin/python -m unittest -v tests/tools/test_serialmon.py
+	cd $(ROOT) && tools/.venv/bin/python -m unittest -v tests/tools/test_serialmon.py tests/tools/test_flash.py tests/tools/test_emmc_switch.py
 
 # Fake board for the Mac tools (no encoder needed): build/fake_board
 fake-board: | $(BUILD)

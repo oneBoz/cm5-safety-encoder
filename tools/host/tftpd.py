@@ -5,6 +5,9 @@ Serves files from a single directory to the CM5 bootloader. Runs without root
 on macOS (Mojave+ allows binding port 69 as a normal user).
 
 Usage: python3 tools/host/tftpd.py [--root DIR] [--bind 0.0.0.0] [--port 69]
+
+flash.py uses OneFileServer: the same server, serving exactly one file under
+one name, only while a flash runs.
 """
 import argparse
 import os
@@ -35,11 +38,15 @@ def parse_request(pkt):
     return filename, mode, opts
 
 
-def serve_file(root, bind_ip, client, filename, opts):
+def serve_file(root, bind_ip, client, filename, opts, only=None):
     path = os.path.realpath(os.path.join(root, filename.lstrip("/")))
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((bind_ip, 0))
     try:
+        if only is not None and filename.lstrip("/") != only:
+            log(f"{client[0]} RRQ {filename}: refused, only {only} is served")
+            send_error(sock, client, ERR_NOT_FOUND, "file not found")
+            return
         if not path.startswith(os.path.realpath(root) + os.sep):
             send_error(sock, client, ERR_ACCESS, "access violation")
             return
@@ -101,6 +108,55 @@ def serve_file(root, bind_ip, client, filename, opts):
         sock.close()
 
 
+def serve_loop(sock, root, bind_ip, only=None, stop=None):
+    """Answer requests on sock until stop (a threading.Event) is set."""
+    sock.settimeout(0.2)
+    while stop is None or not stop.is_set():
+        try:
+            pkt, client = sock.recvfrom(2048)
+        except socket.timeout:
+            continue
+        except OSError:
+            return
+        if len(pkt) < 4:
+            continue
+        op = struct.unpack("!H", pkt[:2])[0]
+        if op == RRQ:
+            try:
+                filename, _mode, opts = parse_request(pkt)
+            except (IndexError, UnicodeDecodeError, ValueError):
+                send_error(sock, client, ERR_ILLEGAL, "bad request")
+                continue
+            threading.Thread(target=serve_file, args=(root, bind_ip, client, filename, opts, only),
+                             daemon=True).start()
+        elif op == WRQ:
+            send_error(sock, client, ERR_ACCESS, "read-only server")
+
+
+class OneFileServer:
+    """Serve one file, under one name, until stop(). Any other name is refused."""
+
+    def __init__(self, root, name, bind="0.0.0.0", port=69):
+        self.root, self.name, self.bind = os.path.realpath(root), name, bind
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind((bind, port))     # raises if the port is taken (another tftpd running)
+        self.port = self.sock.getsockname()[1]
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=serve_loop,
+                                        args=(self.sock, self.root, bind, name, self._stop),
+                                        daemon=True)
+
+    def start(self):
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        self._thread.join(2)
+        self.sock.close()
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser()
@@ -116,21 +172,7 @@ def main():
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((args.bind, args.port))
     log(f"TFTP serving {root} on {args.bind}:{args.port}")
-    while True:
-        pkt, client = sock.recvfrom(2048)
-        if len(pkt) < 4:
-            continue
-        op = struct.unpack("!H", pkt[:2])[0]
-        if op == RRQ:
-            try:
-                filename, _mode, opts = parse_request(pkt)
-            except (IndexError, UnicodeDecodeError, ValueError):
-                send_error(sock, client, ERR_ILLEGAL, "bad request")
-                continue
-            threading.Thread(target=serve_file, args=(root, args.bind, client, filename, opts),
-                             daemon=True).start()
-        elif op == WRQ:
-            send_error(sock, client, ERR_ACCESS, "read-only server")
+    serve_loop(sock, root, args.bind)
 
 
 if __name__ == "__main__":

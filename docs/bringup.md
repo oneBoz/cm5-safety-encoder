@@ -92,14 +92,29 @@ make -C tests              # host unit tests + build-time config checks
 make -C tests interop      # ZMTP vs real libzmq, XRSP vs Python frontend
 make -C tests stress       # 10 s cross-core mailbox/ring/tolerance stress (TSan)
 make -C tests pytools      # Mac tools vs golden vectors and the fake board
-scripts/deploy.sh          # tests -> firmware -> ../tftpboot/k.img
+scripts/deploy.sh          # tests -> firmware -> ../tftpboot/k.img (staged, not yet on the board)
 ```
 
-`deploy.sh` stops and leaves the old `k.img` untouched on any failure. Then
-**power-cycle the CM5** (or type `run circle_boot_tftp` at a `U-Boot>`
-prompt). Never use U-Boot `reset`: it hangs this board.
+`deploy.sh` stops and leaves the old `k.img` untouched on any failure.
 
-Rollback: copy the previous image to `tftpboot/k.img` and power-cycle.
+**Getting the image onto the board.** The board boots `safety-encoder.img`
+from its own eMMC (change `add-station-setup-guides`, design D8). Stop the
+serial monitor, then flash, and power-cycle the CM5 when asked:
+
+```sh
+tools/.venv/bin/python tools/host/flash.py --image ../tftpboot/k.img --build-id SE-0.1.0
+tools/.venv/bin/python tools/host/flash.py --rollback        # back to the previous image
+```
+
+`flash.py` checks the transfer and the write by CRC-32 and boots the image.
+On any mismatch it stops, and the image already on the board stays.
+It only ever touches `safety-encoder.*` files: the eMMC's boot partition is
+shared with other projects. Never use U-Boot `reset`: it hangs this board.
+
+U-Boot autoboots `safety-encoder.img` from the eMMC. That was set once, on
+2026-12-04, by `tools/host/emmc_switch.py`, and both settings it changed are
+recorded in [board/](board/); [setup-mac.md](setup-mac.md) §10 says how to
+check or revert it.
 
 ### 4.1 The tolerance key
 
@@ -116,8 +131,10 @@ scripts/gen_tol_key.sh --force    # new key: rebuild + redeploy, old tools stop 
   file is missing, not exactly 32 bytes, or all zero. `deploy.sh` checks for
   it before building.
 - The Mac tools read the same file (`--key PATH` to use another).
-- **Residual risk:** the key is inside `k.img`. Anyone who can read
-  `tftpboot/` or capture the TFTP transfer can extract it. With the key they
+- **Residual risk:** the key is inside `k.img`, and so inside
+  `safety-encoder.img` on the board's eMMC. Anyone who can read `tftpboot/`,
+  a release folder or the eMMC, or capture a flash's TFTP transfer, can
+  extract it. With the key they
   still cannot make the board less safe while it runs: they can only tighten
   (nuisance `discrepancy` trips); loosening needs a trip **and** a person
   typing `ack` at the serial console. Accepted for this demonstrator.
@@ -344,12 +361,17 @@ How it is protected:
 ```sh
 make -C firmware clean && make -C firmware FAULT=hang-core1   # core 1 hangs 3 s after running
 make -C firmware clean && make -C firmware FAULT=hang-core0   # core 0 hangs 3 s after running
-cp firmware/kernel_2712.img ../tftpboot/k.img                 # then power-cycle, ack
+cp firmware/kernel_2712.img ../tftpboot/fault.img             # never flash it
 ```
+At the `U-Boot>` prompt (stop the countdown with a key in the serial monitor):
+`tftp 0x80000 fault.img; bootcircle 0x80000`, then `ack`.
 Expected: (a) core 1 hang → the watchdog is no longer retriggered and the
 board resets within 1 s, relay off throughout; (b) core 0 hang → `net-stale`
 trip within 101 ms (relay off), then no watchdog retrigger → reset within 1 s.
-Always redeploy the normal build with `scripts/deploy.sh` afterwards.
+The fault image is never written to the eMMC: after the reset the board
+autoboots the flashed image again (once switched; before that, whatever
+`k.img` the TFTP server holds, so put the normal build back with
+`scripts/deploy.sh`).
 
 ### Known Circle issue: core 1 start on the BCM2712 (fixed in the firmware)
 
@@ -373,9 +395,9 @@ point of coherency by address (`DC CVAC`) just before starting core 1
 | `make -C firmware DIAG=idle1` | core 1 idles instead of running the safety cycle |
 | `make -C firmware DIAG=extfe` | bench: external encoder expected at 192.168.2.44 on the frontend network |
 
-Load one without touching `k.img` from the `U-Boot>` prompt:
-`tftp 0x80000 diag.img; bootcircle 0x80000`. After a panic the firmware arms
-the watchdog, so the board returns to U-Boot on its own.
+Load one without touching the board's eMMC or `k.img`, from the `U-Boot>`
+prompt: `tftp 0x80000 diag.img; bootcircle 0x80000`. After a panic the
+firmware arms the watchdog, so the board returns to U-Boot on its own.
 
 ### Results (fill in during bring-up)
 

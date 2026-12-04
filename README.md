@@ -24,8 +24,8 @@ formats, calibration and test results are in
 | `firmware/` | Circle application: the safety cycle on core 1, network and status server on core 0 |
 | `tests/` | Host unit tests, golden vectors, interop and stress tests, the fake board, Python tool tests |
 | `tools/` | Mac tools: tolerance CLI `se_tol.py`, operator console `se_bridge.py`, encoder simulator |
-| `tools/host/` | Board helpers: serial console daemon `serialmon.py` (macOS and Windows), TFTP server `tftpd.py` |
-| `scripts/` | `deploy.sh` (tests, then build, then install), tolerance key generation |
+| `tools/host/` | Board helpers: serial console daemon `serialmon.py`, `flash.py` (write the image to the board's eMMC, roll back), `emmc_switch.py` (one-time autoboot switch), TFTP server `tftpd.py`; all macOS and Windows |
+| `scripts/` | `deploy.sh` (tests, then build, then stage `k.img`), tolerance key generation |
 | `openspec/` | Specs and change proposals. The workflow is spec, then code, then host tests, then build, then deploy. |
 | `docs/` | Bring-up guide, station setup guides, screenshots |
 
@@ -80,7 +80,7 @@ The helpers create `tftpboot/` and `run/` themselves:
 ```
 CM5/
   circle/          Circle, built multicore for the Pi 5 (see below)
-  tftpboot/        served over TFTP; deploy.sh writes k.img here
+  tftpboot/        deploy.sh stages k.img here; flash.py writes it to the board
   run/             serial.log and the serial.in FIFO, written by the serial daemon
   safety-encoder/  this repo
 ```
@@ -114,7 +114,7 @@ cd ../circle && ./makeall clean && ./makeall
 **Build and deploy:**
 
 ```sh
-scripts/deploy.sh             # host tests -> firmware -> ../tftpboot/k.img
+scripts/deploy.sh             # host tests -> firmware -> ../tftpboot/k.img (staged)
 ```
 
 `deploy.sh` refuses to deploy and leaves the old `k.img` untouched if any of
@@ -134,17 +134,33 @@ make -C tests interop         # ZMTP against real libzmq (needs the venv above)
 
 ## 3. Run on the board
 
-1. Start the TFTP server and the serial console daemon, each in its own
-   terminal:
+The board boots `safety-encoder.img` from its own eMMC. Its boot partition
+is shared with other projects; the tools only touch `safety-encoder.*` files.
+
+1. **Flash the image** (once per new image). Neither the serial monitor nor
+   `tftpd.py` may be running: `flash.py` uses the Debug Probe itself and
+   serves the image on UDP 69 only while it runs. Power-cycle the CM5 when
+   asked:
 
    ```sh
-   python3 tools/host/tftpd.py                     # serves ../tftpboot on UDP 69
+   tools/.venv/bin/python tools/host/flash.py --image ../tftpboot/k.img --build-id SE-0.1.0
+   ```
+
+   It stops, leaving the board's image unchanged, if anything does not match.
+   `flash.py --rollback` goes back to the previous image. The board autoboots
+   that image from its eMMC (switched once on 2026-12-04, recorded in
+   [docs/board/](docs/board/); check or undo it as in
+   [docs/setup-mac.md](docs/setup-mac.md) §10), so no TFTP server is needed
+   to boot.
+2. Start the serial console daemon in its own terminal:
+
+   ```sh
    tools/.venv/bin/python tools/host/serialmon.py  # Debug Probe -> ../run/serial.log
    ```
 
-   The serial monitor finds the Debug Probe by its USB ID (`--port` to
-   override). Watch the console with `tail -f ../run/serial.log`.
-2. **Power-cycle the CM5.** U-Boot loads `k.img`. Never use U-Boot `reset`:
+   It finds the Debug Probe by its USB ID (`--port` to override). Watch the
+   console with `tail -f ../run/serial.log`. After a power cycle the board
+   boots from its eMMC; no TFTP server is needed. Never use U-Boot `reset`:
    it hangs this board.
 3. The console shows `TRIP power-up`. With the encoders wired and agreeing,
    type `ack` and Enter in the serial monitor's window, or from any terminal:
@@ -158,7 +174,7 @@ Default addresses (placeholders in `core/config.h`):
 
 | Link | Board | Peer |
 |---|---|---|
-| Frontend (USB Ethernet) | `192.168.2.49` | Mac `192.168.2.44`, UDP 5002 |
+| Frontend and flashing (the USB Ethernet adapter on the CM5, **not** the IO board's RJ45) | `192.168.2.49` (U-Boot `.48`) | Mac `192.168.2.44`, UDP 5002; TFTP while flashing |
 | External encoder (`eth0`) | `192.168.3.49` | ZeroMQ PUB `tcp://192.168.3.10:5556` |
 
 ## The tolerance key
@@ -169,11 +185,12 @@ Requests that change the tolerance are signed with HMAC-SHA256, using the
 - the Mac tools read it from the same file.
 
 **Never commit the key.** Both `secrets/` and the generated
-`firmware/tol_key.inc` are git-ignored. The key is also inside `k.img`, so
-treat `tftpboot/` as sensitive.
+`firmware/tol_key.inc` are git-ignored. The key is also inside `k.img` and
+the board's `safety-encoder.img`, so treat `tftpboot/`, release folders and
+the board's eMMC as sensitive.
 
 If you replace the key (`scripts/gen_tol_key.sh --force`), rebuild and
-redeploy, or the board ignores the tools' requests.
+flash, or the board ignores the tools' requests.
 
 The network can only tighten the tolerance while the system is running.
 Loosening it needs a trip **and** someone typing `ack` at the serial

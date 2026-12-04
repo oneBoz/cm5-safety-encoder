@@ -1,7 +1,7 @@
 # Station setup: Windows (validation and production)
 
 The Windows PC is the **operator station**. It:
-- boots the CM5 over the network;
+- checks each release and flashes it onto the CM5's eMMC;
 - carries its serial console, where trips are acknowledged;
 - runs the operator console;
 - runs the validation checklist before the board goes into production.
@@ -21,8 +21,8 @@ administrator".
 
 ```
   MAC (setup-mac.md)                       WINDOWS PC (this guide)
-  - builds the firmware                    - boots the CM5 over TFTP
-  - produces a release folder  ----------> - checks and installs the release
+  - builds the firmware                    - checks a release, flashes it
+  - produces a release folder  ----------> - (flash.py, over the Debug Probe)
   - gives the tolerance key   -- once ---> - validation checklist (section 8)
                                            - daily operation: serial console,
                                              ack, operator console
@@ -32,7 +32,7 @@ administrator".
                      WINDOWS PC                                  CM5
   +--------------------------------------------+       +------------------------+
   | Debug Probe (USB) ---- 3-pin UART lead ----|------>| debug UART header      |
-  | adapter A  192.168.2.44  ----- RJ45 -------|------>| USB Ethernet adapter   |  boot + frontend
+  | adapter A  192.168.2.44  ----- RJ45 -------|------>| USB Ethernet adapter   |  flashing + frontend
   | adapter B  192.168.3.10  ----- RJ45 -------|------>| onboard eth0           |  encoder (validation only)
   +--------------------------------------------+       |                        |
                                                        | relay --> machine enable
@@ -40,14 +40,19 @@ administrator".
 ```
 
 How the board starts:
-- At every power-up, the CM5's bootloader (U-Boot) asks **`192.168.2.44`**
-  for `k.img` over adapter A's cable. Those settings are fixed on the board,
-  and this PC must answer them.
-- **If the PC is off, the cable is out, or the TFTP server isn't running,**
-  the board waits in U-Boot. The safety firmware never starts and the relay
-  stays off. That is safe, and it is the most common "it doesn't start".
-- **Only one station may be on the boot cable at a time.** Unplug the Mac
-  before connecting this PC.
+- At every power-up, the CM5's bootloader (U-Boot) loads **its own image,
+  `safety-encoder.img`, from the CM5's eMMC** and runs it. It asks the
+  network for nothing, so nothing on a cable can change what it runs.
+- **This PC is not needed to boot.** Without it the board boots, starts
+  tripped, and stays tripped: `ack` is typed at this PC's serial console.
+- **The image changes only when this PC flashes it** (section 7):
+  `flash.py` stops U-Boot through the Debug Probe, sends the new image over
+  adapter A's cable, checks it on the eMMC, and only then replaces the old
+  one, which is kept for rollback.
+- If the eMMC holds no image, the board waits at `U-Boot>`. The safety
+  firmware never starts and the relay stays off.
+- The board is shared with other projects, whose files are on the same
+  eMMC. The tools only touch files named `safety-encoder.*`.
 
 In production, adapter B's cable goes from the CM5 to the real external
 encoder, not to this PC.
@@ -85,7 +90,7 @@ files relative to each other, so no paths need to be typed later.
 ```
 C:\cm5\
   safety-encoder\    the release's source (section 7); holds secrets\ and tools\.venv\
-  tftpboot\          k.img = what the CM5 boots; k.img.prev = the one before
+  tftpboot\          only for the TFTP self-test and diagnostic images (V12); never needed to boot
   run\               serial.log, written by the serial monitor
   releases\          one folder per release received
 ```
@@ -135,17 +140,18 @@ CM5 is powered.
 the CM5's own addresses:
 
 ```powershell
-New-NetFirewallRule -DisplayName "CM5 boot (TFTP)" -Direction Inbound -Protocol UDP -RemoteAddress 192.168.2.48 -Action Allow -Profile Any
+New-NetFirewallRule -DisplayName "CM5 flashing (TFTP)" -Direction Inbound -Protocol UDP -RemoteAddress 192.168.2.48 -Action Allow -Profile Any
 New-NetFirewallRule -DisplayName "CM5 status replies" -Direction Inbound -Protocol UDP -RemoteAddress 192.168.2.49 -Action Allow -Profile Any
 New-NetFirewallRule -DisplayName "CM5 encoder simulator" -Direction Inbound -Protocol TCP -LocalPort 5556 -RemoteAddress 192.168.3.49 -Action Allow -Profile Any
 ```
 
-- The TFTP rule allows the CM5's bootloader to reach the server on any
-  port. TFTP transfers move to a new port after the first request.
+- The TFTP rule is used only while `flash.py` flashes (and for V12). It
+  allows the CM5's bootloader to reach this PC on any port: TFTP transfers
+  move to a new port after the first request (UDP 69).
 - If Windows still asks whether to allow Python, answer **Allow** for both
   private and public networks.
 
-**TFTP self-test.** This checks the server and firewall without the CM5.
+**TFTP self-test.** This checks the TFTP server that `flash.py` uses, and the firewall, without the CM5.
 First enable the client *(admin)*:
 `Enable-WindowsOptionalFeature -Online -FeatureName TFTP`
 
@@ -252,25 +258,41 @@ Copy-Item E:\tol_key.bin C:\cm5\safety-encoder\secrets\tol_key.bin     # E: = th
 Delete the key from the removable media afterwards. Without the right key,
 tolerance changes get **no answer**, by design.
 
-**Step 4: install the image.** Do this while the CM5 is off or running,
-never while it is booting. The old image is kept as `k.img.prev`, and the
-new one replaces `k.img` in one step:
+**Step 4: flash it.** Close the serial monitor's window (window 2 of
+section 9) first: `flash.py` needs the Debug Probe. Adapter A's cable must be
+in the CM5's USB Ethernet adapter.
 
 ```powershell
-cd C:\cm5\tftpboot
-if (Test-Path test.img) { "STOP: tftpboot\test.img exists: the board would start the web loader. Remove it." } else {
-    if (Test-Path k.img) { Copy-Item k.img k.img.prev -Force }
-    Copy-Item "$rel\k.img" k.img.new -Force
-    Move-Item k.img.new k.img -Force
-    "installed: $((Get-FileHash k.img).Hash.Substring(0,16).ToLower())  ($((Get-Item k.img).Length) bytes)"
-}
+sepy tools\host\flash.py --release $rel --wait 300
 ```
 
-The 16 characters must match the start of `k.img`'s line in `SHA256SUMS`.
+1. It checks `SHA256SUMS` again, before it touches anything.
+2. It says `Power-cycle the CM5 now`: unplug the CM5's supply, wait 10 s,
+   plug it back in. Press no key.
+3. It sends the image, writes and reads it back on the eMMC, keeps the old
+   one as `safety-encoder.prev`, and boots the new one.
+4. It ends with `DONE: the board runs <build ID>`, which must be the build ID
+   from `RELEASE.txt`. The board is tripped, as after every boot.
 
-**Step 5: boot it.** Follow section 9. The first serial line must show the
-build ID from `RELEASE.txt`. A new release must pass the validation
-checklist (section 8) before production use.
+Any `STOP at <step>` means the old image is still in place: see section 11.
+
+**Step 5: the one-time switch** (only for a board that still boots over
+TFTP). This board was switched on 2026-12-04; the record is in
+`docs\board\`, and `sepy tools\host\emmc_switch.py --check` confirms it.
+For another board, after its other users have agreed, flash first (step 4),
+then, with the serial monitor closed:
+
+```powershell
+sepy tools\host\emmc_switch.py --release $rel --wait 300
+```
+
+Power-cycle when asked, twice. It changes exactly two U-Boot settings and
+saves them to `docs\board\uboot-env-before.txt` and `uboot-env-after.txt`.
+Send those two files to the developer to commit.
+
+**Step 6: run it.** Restart the serial monitor and follow section 9. A new
+release must pass the validation checklist (section 8) before production
+use.
 
 ## 8. Validation
 
@@ -299,8 +321,9 @@ release folder.
 
 | # | Check | Procedure | Pass if | Date | Build ID | Result | By |
 |---|---|---|---|---|---|---|---|
-| V1 | Power-up | power-cycle the CM5 | TFTP window: `RRQ k.img`; serial: first line has the release's build ID, then `TRIP power-up`; relay **off** | | | | |
-| V2 | Station missing | stop `tftpd.py` (Ctrl-C), power-cycle, wait 2 min | no `safety-encoder` line in the serial log; relay **off** the whole time. Then start `tftpd.py` and power-cycle again | | | | |
+| V1 | Power-up | close the serial monitor; `sepy tools\host\emmc_switch.py --check --wait 300`, power-cycle when asked; restart the serial monitor | `OK: the board autoboots from the eMMC as recorded`; serial: the release's build ID, then `TRIP power-up`; no `Filename` or TFTP lines; relay **off** | | | | |
+| V2 | Station missing | unplug adapter A's cable, close the serial monitor, power-cycle, wait 2 min. Then plug the cable back in and start the serial monitor and the operator console | relay **off** the whole time; the status lines in window 3 and the operator console show the board tripped (power-up), not running | | | | |
+| V2a | Cable cannot redirect the boot | copy any image into `C:\cm5\tftpboot\` as `k.img` and as `test.img`, start `sepy tools\host\tftpd.py`, power-cycle | the TFTP window shows **no** request; serial: the flashed build ID. Then stop `tftpd.py` and delete both files | | | | |
 | V3 | `ack` refused | external encoder stopped (simulator: `stop`); type `ack` | `ack rejected: ext-fault`; relay **off** | | | | |
 | V4 | `ack` accepted | everything healthy; type `ack` | `ACK accepted: running`; relay **on**; operator console banner **Running** | | | | |
 | V5 | Encoder unplugged | while running, unplug the SSI encoder cable | `TRIP encoder-fault`; relay **off**; `ack` refused until the cable is back | | | | |
@@ -310,20 +333,23 @@ release folder.
 | V9 | Tolerance rules | while running: `sepy tools\se_tol.py set` a smaller value, then a larger one; then trip (V7) and set a larger one | smaller: `applied`; larger while running: `running` (refused); larger while tripped: `applied`, still tripped until `ack` | | | | |
 | V10 | Operator console | open the console (section 9); power the CM5 off | events of this boot listed; **Board not responding** within 1.5 s of power-off | | | | |
 | V11 | Serial monitor stopped | close the serial monitor's window for 15 s | console's event list says the serial log is not updating; board still answers; relay state unchanged | | | | |
-| V12 | Watchdog (optional) | see below | reset within 1 s of the hang; relay **off** throughout | | | | |
+| V12 | Watchdog (optional) | see below | reset within 1 s of the hang; relay **off** throughout; then the flashed build ID boots | | | | |
+| V13 | Flash and rollback | serial monitor closed: `sepy tools\host\flash.py --rollback --wait 300`; then section 7 step 4 again | rollback: `DONE` with the previous build ID, serial `TRIP power-up`; flash again: `DONE` with this release's build ID | | | | |
+| V14 | Interrupted transfer | unplug adapter A's cable, then run section 7 step 4 (the transfer itself takes under a second, too fast to unplug during it) | `STOP at TFTP transfer`, nothing written; power-cycle: the build ID is the one before; relay **off** throughout. Plug the cable back in and flash again | | | | |
 
 **V12, watchdog:**
 1. Copy `fault-hang-core1.img` from the release folder into
-   `C:\cm5\tftpboot\`. Never name it `k.img`.
+   `C:\cm5\tftpboot\`, and start `sepy tools\host\tftpd.py` in its own
+   window. Fault images are never flashed.
 2. Power-cycle the CM5. During U-Boot's 3-second countdown, press Enter in
    the serial monitor's window: the board stops at `U-Boot>`.
 3. Type `tftp 0x80000 fault-hang-core1.img; bootcircle 0x80000`.
 4. Type `ack` once the board is healthy.
 5. 3 s later core 1 hangs. The board must reset within 1 s, with the relay
-   off throughout, then boot the normal `k.img` again.
+   off throughout, then boot the flashed image from the eMMC again.
 6. Repeat with `fault-hang-core0.img`. It must also log `TRIP net-stale`
    within about 0.1 s.
-7. Delete both fault images from `tftpboot\` afterwards.
+7. Stop `tftpd.py` and delete both fault images from `tftpboot\` afterwards.
 
 A row that cannot be run yet, for example without the encoder, is recorded
 as "not run: \<reason\>". **The release is validated only when every row
@@ -338,18 +364,19 @@ says pass.** If any row fails:
 
 ```powershell
 ipconfig | Select-String "192.168"        # 192.168.2.44 must be there (after the CM5 is powered)
-Test-Path C:\cm5\tftpboot\k.img           # True
-Test-Path C:\cm5\tftpboot\test.img        # False
 ```
 
-**2. Start the tools**, each in its own PowerShell window:
+**2. Start the tools**, each in its own PowerShell window. No TFTP server:
+the board boots by itself.
 
 | Window | Command | What it is |
 |---|---|---|
-| 1 | `sepy tools\host\tftpd.py` | boot server; logs `RRQ k.img` at every boot |
 | 2 | `sepy tools\host\serialmon.py` | serial monitor: owns the Debug Probe, writes `..\run\serial.log`. **Type `ack` here.** |
 | 3 | `Get-Content ..\run\serial.log -Wait -Tail 30` | the console: what the board prints |
 | 4 | `sepy tools\se_bridge.py` | operator console. Open **exactly** the printed `http://127.0.0.1:8765/#...` URL in a browser on this PC |
+
+(Window numbers match the other sections; window 1, a TFTP server, is only
+used for diagnostic images.)
 
 The serial monitor finds the Debug Probe by itself. Only if it says `waiting
 for the Raspberry Pi Debug Probe` with the probe plugged in, give the port:
@@ -357,7 +384,6 @@ for the Raspberry Pi Debug Probe` with the probe plugged in, give the port:
 number.
 
 **3. Power on the CM5.**
-- Window 1 shows `RRQ k.img`.
 - Window 3 shows the boot line with the build ID, then
   `TRIP power-up`.
 - The operator console shows **Tripped: power-up**.
@@ -388,41 +414,59 @@ unplug the CM5's supply, wait 10 s, and plug it back in.
 ## 10. Maintenance
 
 - **New release:** section 7, then section 8.
-- **Rollback to the previous image:**
-  1. Restore the previous image:
-
-     ```powershell
-     cd C:\cm5\tftpboot
-     Copy-Item k.img.prev k.img.new -Force; Move-Item k.img.new k.img -Force
-     ```
-
+- **Rollback to the previous image** (the one before the last flash):
+  1. Close the serial monitor, then
+     `sepy tools\host\flash.py --rollback --wait 300`, and power-cycle
+     when asked. It swaps `safety-encoder.img` and `safety-encoder.prev`
+     and ends with `DONE: the board runs <previous build ID>`. Running it
+     again swaps them back.
   2. Restore that release's tools with section 7 step 2, using its own
      folder in `C:\cm5\releases\`.
-  3. Power-cycle. The boot line must show the previous build ID, and the
-     board starts tripped as always.
+  3. Restart the serial monitor. The board starts tripped as always.
 - **Key replaced by the developer:**
   1. Install the new key (section 7 step 3).
-  2. Install the release built with it (step 4).
+  2. Flash the release built with it (step 4). The old key is still inside
+     `safety-encoder.prev`; flash the same release a second time to replace
+     it.
 
   Until both are in place, `se_tol.py set` and the console's Apply get no
   answer.
-- **Moving to a new PC:** sections 2–4 on the new PC, then section 7 with the
-  current release and the key, then section 8.
+- **Moving to a new PC:** sections 2–4 on the new PC, then section 7 steps
+  1–3 with the current release and the key, then section 8. Nothing needs
+  flashing: the image is on the board.
+- **Reverting the switch** (the board autoboots over TFTP again, as before
+  2026-12-04): only when the board leaves this project, or its other users
+  need TFTP boot back and the developer agrees. With the serial monitor
+  closed: `sepy tools\host\emmc_switch.py --revert --wait 300`. It
+  restores both settings from `docs\board\uboot-env-before.txt`. After it,
+  the board no longer boots without a TFTP server, and this guide's
+  "the board boots by itself" no longer holds.
 
 ## 11. Troubleshooting
 
 | Symptom | Likely cause | Check / fix |
 |---|---|---|
-| Board doesn't start; serial shows U-Boot retrying TFTP or the `U-Boot>` prompt | TFTP server not running; adapter A lost its address; cable in the IO board's RJ45 instead of the CM5's USB adapter | start window 1; `ipconfig`; move the cable. At `U-Boot>` type `run circle_boot_tftp`, or power-cycle |
-| Window 1 shows nothing at power-up | firewall; adapter A not `192.168.2.44`; the Mac also on the boot cable | firewall rules (section 4); `ipconfig`; one station only |
-| U-Boot starts a web server instead | `test.img` in `tftpboot\` | delete it, power-cycle |
+| Stops at `U-Boot>` at power-up | no `safety-encoder.img` on the eMMC (never flashed, or power lost during a flash's renames) | flash again (section 7 step 4): it reports and completes an interrupted rename |
+| Serial shows `Filename '…'` or the web loader at power-up | the switch was reverted, or another project changed the board's boot settings | `emmc_switch.py --check`; talk to the board's other users and the developer |
+| `STOP at serial port: cannot open … in use by another program?` | the serial monitor (window 2), PuTTY or Tera Term holds the probe | close it, run again: one program owns the probe at a time |
+| `STOP at release: …` | the copy of the release is damaged or incomplete | nothing was sent; copy the release again (section 7 step 1) |
+| `STOP at TFTP server: cannot listen on UDP 69` | `tftpd.py` is still running in another window | close it, run again |
+| `STOP at U-Boot countdown: no 'Hit any key…'` | the CM5 was not power-cycled in time, is off, or the UART lead is loose | nothing was sent; run again and power-cycle when asked |
+| `STOP at TFTP transfer` | adapter A's cable unplugged or in the IO board's RJ45; adapter A lost `192.168.2.44`; firewall blocks UDP from `192.168.2.48` | fix, run again; the old image is unchanged |
+| `STOP at TFTP CRC-32` | the image arrived damaged | run again; the old image is unchanged |
+| `STOP at write new image` or `read back new image` | eMMC write failed or full | the old image is unchanged; send the output to the developer |
+| `STOP at keep previous image`, `install new image` or `read back installed image` | renaming on the eMMC failed | run the same command again: it completes the renames |
+| `STOP at boot: the board runs X, expected Y` | the release's build ID and the image don't match | do not use the release; send the output to the developer; `flash.py --rollback` |
+| `STOP at rollback: no safety-encoder.prev` | only one image was ever flashed | nothing to roll back to |
+| `STOP at guard: refusing …` | a bug in the script | nothing was sent for that command; send the output to the developer |
+| Operator console: **Board not responding**, nothing in window 3 either | CM5 off | power |
 | Adapter's address gone after a replug or a Windows update | Windows renamed the adapter (e.g. `Ethernet 4`) or reset it to DHCP | `Get-NetAdapter`, then repeat `netsh` (section 4) with the new name |
 | Serial monitor: `waiting for the Raspberry Pi Debug Probe` | probe unplugged, or not recognised | reseat it; `sepy -m serial.tools.list_ports -v`; use `--port COMn` |
-| Serial monitor: `cannot open COM7 (in use by another program?)` | PuTTY, Tera Term or a second serial monitor holds the port | close the other program: only one may own the probe |
+| Serial monitor: `cannot open COM7 (in use by another program?)` | PuTTY, Tera Term, `flash.py` or a second serial monitor holds the port | close the other program: only one may own the probe |
 | `ack` typed in window 2, nothing in window 3 | typed into the wrong window; probe unplugged (`dropped input, port not connected`) | type in window 2; check the probe |
 | Window 3 shows only empty lines or `\0` | board off, or the UART lead is loose | check power and the lead |
 | Operator console: "serial log is from another boot" / "not updating" | serial monitor started after the board, or stopped | start window 2 before powering the CM5; the next boot fixes it |
 | Operator console: **Board not responding** | CM5 off or booting; adapter A unplugged; status replies blocked by the firewall | power; cable; the "CM5 status replies" rule |
 | `se_tol.py set` / Apply: no answer | wrong or missing key | section 7 step 3; the key must match the release |
-| Adapters or probe drop out after a while | sleep or USB power saving | section 2 power settings |
+| Adapters or probe drop out after a while, or during a flash | sleep or USB power saving | section 2 power settings; a flash that stopped left the old image in place |
 | Board frozen after U-Boot `reset` | known: `reset` hangs this board | power-cycle |

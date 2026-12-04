@@ -31,6 +31,7 @@ import serial
 from serial.tools import list_ports
 
 # Raspberry Pi Debug Probe (CMSIS-DAP + UART bridge), USB vendor:product.
+# Read from list_ports on the Mac, 2026-12-04: "Debug Probe (CMSIS-DAP)" 2e8a:000c.
 PROBE_VID = 0x2E8A
 PROBE_PID = 0x000C
 
@@ -74,14 +75,15 @@ def stdin_is_interactive(stdin=None):
 
 
 class Monitor:
-    def __init__(self, log):
+    def __init__(self, log, name="serialmon"):
         self.log = log
+        self.name = name
         self.ser = None
         self._log_lock = threading.Lock()
         self._send_lock = threading.Lock()
 
     def note(self, msg):
-        self.write_log(f"\n=== serialmon {time.strftime('%Y-%m-%d %H:%M:%S')} {msg} ===\n".encode())
+        self.write_log(f"\n=== {self.name} {time.strftime('%Y-%m-%d %H:%M:%S')} {msg} ===\n".encode())
 
     def write_log(self, data):
         with self._log_lock:
