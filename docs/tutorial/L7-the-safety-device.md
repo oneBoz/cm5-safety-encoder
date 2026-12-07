@@ -1,6 +1,6 @@
 # L7: The safety device
 
-[← L6](L6-make-it-permanent.md) · **L7** · [Overview](index.html)
+[← L6](L6-make-it-permanent.md) · **L7** · [Overview](index.html) (open locally)
 
 ## Goal
 

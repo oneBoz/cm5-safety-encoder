@@ -16,10 +16,11 @@ This page gets you from a fresh clone to a running board. Wiring, message
 formats, calibration and test results are in
 [docs/bringup.md](docs/bringup.md).
 
-**New to the CM5?** Start with the beginner tutorial,
-[docs/tutorial/](docs/tutorial/index.html): eight short lessons on the UART,
-U-Boot, Circle, Ethernet and the eMMC, ending with a tour of this safety
-monitor.
+**New to the CM5?** Start with the beginner tutorial at
+[docs/tutorial/L0-the-map.md](docs/tutorial/L0-the-map.md): eight short
+lessons on the UART, U-Boot, Circle, Ethernet and the eMMC, ending with a tour
+of this safety monitor. Its illustrated overview, `docs/tutorial/index.html`,
+is for opening in a browser from your clone (GitHub shows it as source).
 
 ## Layout
 

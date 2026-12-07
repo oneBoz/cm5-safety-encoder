@@ -1,6 +1,6 @@
 # L0: The map
 
-[Overview](index.html) · **L0** · [L1 →](L1-hear-the-board.md)
+[Overview](index.html) (open locally) · **L0** · [L1 →](L1-hear-the-board.md)
 
 ## Goal
 
