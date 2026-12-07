@@ -30,6 +30,9 @@ REAL = """\
 00:00:28.50 safety: [   27.851750] ack rejected: encoder-fault (idle-low) pos=untrusted
 00:00:29.00 safety: [   28.010000] ACK accepted: running tol=0.200000 pos=100000
 00:00:30.00 safety: [   29.010000] ack ignored: not tripped
+00:00:30.50 safety: [   29.500000] POS above two pos=x
+00:00:31.00 safety: [   30.004000] POS above 2048 pos=2049
+00:00:32.00 safety: [   31.120000] POS back at or below 2032 pos=2030
 """
 
 
@@ -61,6 +64,8 @@ class EventsTest(unittest.TestCase):
             ("ack-refused", "Acknowledgement refused: encoder-fault"),
             ("ack", "Acknowledged: running"),
             ("ack-ignored", "Acknowledgement ignored: not tripped"),
+            ("position", "Position above 2048"),
+            ("position-back", "Position back at or below 2032"),
         ])
         first = r["events"][-1]
         self.assertEqual(first["detail"], "pos=untrusted")
@@ -97,7 +102,7 @@ class EventsTest(unittest.TestCase):
         r = ev.read_events(BOOT, path=self.path)
         self.assertEqual(r["source"], "ok")
         self.assertEqual(r["events"][0]["title"], "Trip: discrepancy")
-        self.assertEqual(len(r["events"]), 11)
+        self.assertEqual(len(r["events"]), 13)   # the 12 REAL events + the appended trip
 
     def test_only_current_boot(self):
         self.write(REAL + "00:00:00.96 kernel: boot id 7DFC39CA (4 hardware random words, 9 samples)\n"

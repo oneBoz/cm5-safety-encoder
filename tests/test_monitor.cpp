@@ -529,3 +529,58 @@ TEST(tol_ack_log_shows_active_tolerance) {
     r.Cycle(true);
     CHECK(r.LogHas("ACK accepted: running tol=0.200000"));
 }
+
+// Bench test position: notification only, with hysteresis, never trips.
+TEST(mon_test_pos_notifies_without_tripping) {
+    static_assert(se::cfg::TEST_POS == 2048 && se::cfg::TEST_POS_HYST == 16,
+                  "this test assumes the default test position");
+    Rig r;
+    r.pos = 2000;
+    r.Connect();
+    r.Cycles(3);
+    CHECK(!r.LogHas("POS"));
+    // 2048 lies below the default LIMIT_MIN, so the board stays tripped here:
+    // the notification must not depend on, or change, the trip state.
+    TripReason before = r.last.snapshot.reason;
+    r.pos = 2048; r.Cycle();               // at the threshold: not above
+    CHECK(!r.LogHas("POS above"));
+    r.pos = 2049; r.Cycle();
+    CHECK(r.LogHas("POS above 2048 pos=2049"));
+    size_t n = r.log.size();
+    r.pos = 2040; r.Cycle();               // inside the hysteresis band: nothing
+    r.pos = 2060; r.Cycle();
+    CHECK(r.log.size() == n);
+    r.pos = 2032; r.Cycle();
+    CHECK(r.LogHas("POS back at or below 2032 pos=2032"));
+    r.pos = 2100; r.Cycle();               // above again: a second notification
+    int above = 0;
+    for (const std::string &l : r.log) above += l.find("POS above") != std::string::npos;
+    CHECK(above == 2);
+    CHECK(r.last.snapshot.reason == before);
+}
+
+// Inside the travel window and running: the notification never trips.
+TEST(mon_test_pos_while_running) {
+    se::MonitorParams p;
+    p.testPos = 100200;
+    Rig r;
+    r.mon = se::Monitor(p);
+    r.Connect();
+    r.Cycles(3);
+    r.Cycle(true);
+    CHECK(!r.last.snapshot.tripped);
+    r.pos = 100250; r.Cycle();
+    CHECK(r.LogHas("POS above 100200 pos=100250"));
+    CHECK(!r.last.snapshot.tripped);
+    CHECK(r.relay.level);
+}
+
+TEST(mon_test_pos_held_while_untrusted) {
+    Rig r;
+    r.pos = 3000;
+    r.Cycles(3);
+    CHECK(r.LogHas("POS above 2048 pos=3000"));   // also while tripped (power-up)
+    r.encoderConnected = false;
+    r.Cycles(5);                                   // untrusted: no "back below"
+    CHECK(!r.LogHas("POS back"));
+}

@@ -57,6 +57,14 @@ endif
 ifneq ($(filter poll,$(DIAG)),)
 DEFINE += -DSE_DIAG_POLLED_SERIAL
 endif
+# Bench test position (notification only, core/config.h):
+#   make TEST_POS=3000 [TEST_POS_HYST=16]
+ifdef TEST_POS
+DEFINE += -DCFG_TEST_POS=$(TEST_POS)
+endif
+ifdef TEST_POS_HYST
+DEFINE += -DCFG_TEST_POS_HYST=$(TEST_POS_HYST)
+endif
 ifeq ($(FAULT),hang-core0)
 DEFINE += -DSE_FAULT_HANG_CORE0
 endif

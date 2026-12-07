@@ -56,6 +56,10 @@ PATTERNS = [
      lambda m: "External channel valid", lambda m: ""),
     (re.compile(r"^external channel invalid: (\S+)$"), "channel",
      lambda m: f"External channel invalid: {m.group(1)}", lambda m: ""),
+    (re.compile(r"^POS above (\d+) pos=(\d+)$"), "position",
+     lambda m: f"Position above {m.group(1)}", lambda m: f"position {m.group(2)}"),
+    (re.compile(r"^POS back at or below (\d+) pos=(\d+)$"), "position-back",
+     lambda m: f"Position back at or below {m.group(1)}", lambda m: f"position {m.group(2)}"),
     (re.compile(r"^encoder fault declared \((\S+)\)(.*)$"), "encoder",
      lambda m: f"Encoder fault: {m.group(1)}", lambda m: _rest(m.group(2))),
 ]

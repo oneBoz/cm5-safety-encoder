@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Bench wiring sheet; also published as a claude.ai artifact. Open this file in a browser. -->
+<title>CM5 Safety Monitor Wiring</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a bench wiring sheet
+   IDEA a printed wiring diagram taped above the bench: every wire, its colour, its two ends
+   PICTURE one large schematic: CM5 header -> blue V0040 RS-422 board -> SSI encoder, relay driver below, shared GND rail
+   COLOUR aluminium ground, black ink, wire colours (red power, black GND, amber clock, green data, violet relay), PCB blue for the V0040
+   TYPE Geist 600 + Geist, Geist Mono for pins
+   LAYOUT title and one-line summary, diagram full width, then wire list beside station links; phone: stacked, diagram scrolls */
+:root{color-scheme:light dark;
+--bg:light-dark(#eceef0,#141517);--panel:light-dark(#ffffff,#1d1f22);--ink:light-dark(#111214,#eceef0);--mute:light-dark(#5b6068,#a2a8b0);--line:light-dark(#c9cdd2,#33363b);
+--pwr:light-dark(#d62828,#ff6b6b);--gnd:light-dark(#111214,#e6e8eb);--clk:light-dark(#d98a00,#ffb52e);--dat:light-dark(#1f8f4e,#4fd38a);--rly:light-dark(#6a35d4,#a888ff);--vin:light-dark(#8a1c1c,#ff9d9d);
+--pcb:#1f5fbf;--pcb2:#174a96;--hdr:light-dark(#2b2f35,#2b2f35);--pin:#c9a24a;--warn:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:600;font-size:clamp(32px,4.4vw,48px);line-height:1.05;letter-spacing:-.02em;margin:0 0 10px}
+.lede{max-width:70ch;color:var(--mute);margin:0}
+.lede b{color:var(--ink);font-weight:600}
+.sheet{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-top:22px}
+.scroll{overflow-x:auto}
+.sheet svg{display:block;width:100%;min-width:900px;height:auto}
+svg text{font-family:Geist,system-ui,sans-serif;font-size:14px;fill:var(--ink);paint-order:stroke;stroke:var(--panel);stroke-width:4px}
+svg .mono{font-family:"Geist Mono",ui-monospace,monospace;font-size:13px}
+svg .small{font-size:12.5px;fill:var(--mute)}
+svg .on{fill:#fff;stroke:none}
+.w{fill:none;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round}
+.key{display:flex;flex-wrap:wrap;gap:8px 20px;padding:12px 18px;border-top:1px solid var(--line);font-size:14px;color:var(--mute)}
+.key span{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.key i{width:26px;height:4px;border-radius:2px;display:inline-block}
+.grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:24px;margin-top:28px}
+h2{font-size:22px;line-height:1.2;letter-spacing:-.01em;margin:0 0 12px;font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-weight:500;color:var(--mute);border-bottom:1px solid var(--line);padding:8px 10px 8px 0}
+td{border-bottom:1px solid var(--line);padding:9px 10px 9px 0;vertical-align:top}
+td code,li code,p code{font-family:"Geist Mono",ui-monospace,monospace;font-size:13.5px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:8px;vertical-align:-1px}
+.links{display:grid;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card h3{margin:0 0 4px;font-size:16px;font-weight:600}
+.card p{margin:0;color:var(--mute);font-size:15px}
+.card .addr{font-family:"Geist Mono",ui-monospace,monospace;font-size:13.5px;color:var(--ink);white-space:nowrap}
+.checks{margin:0;padding-left:20px}
+.checks li{margin-bottom:8px}
+.warn{color:var(--warn);font-weight:600}
+.note{font-size:14px;color:var(--mute);margin-top:14px}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mute)}}
+</style>
+</head><body>
+
+<div class="band"><div class="wrap">
+  <h1>CM5 safety monitor wiring</h1>
+  <p class="lede">The CM5 clocks the SSI encoder through the <b>blue V0040 RS-422 board</b> and reads its data back on the same board. GPIO17 drives the relay, which is held off by a 10 kΩ pull-down. The encoder runs from the <b>header's 5 V</b> (pin 4), so there is no separate supply. <b>Every ground is joined</b>: the CM5, the V0040, the relay driver and the encoder's 0 V.</p>
+
+  <div class="sheet">
+    <div class="scroll">
+    <svg id="dia" viewBox="0 0 1200 720" role="img" aria-label="Wiring diagram of the CM5, the V0040 RS-422 board, the SSI encoder and the relay driver">
+      <defs>
+        <pattern id="pcbdots" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".9" fill="#ffffff22"/></pattern>
+      </defs>
+
+      <!-- CM5 40-pin header -->
+      <text x="104" y="52" style="font-weight:600;font-size:16px">CM5 IO board</text>
+      <text x="104" y="72" class="small">40-pin GPIO header</text>
+      <rect x="134" y="86" width="62" height="484" rx="5" fill="var(--hdr)"/>
+      <g id="pins"></g>
+
+      <!-- V0040 RS-422 board -->
+      <rect x="520" y="170" width="200" height="230" rx="8" fill="var(--pcb)"/>
+      <rect x="520" y="170" width="200" height="230" rx="8" fill="url(#pcbdots)"/>
+      <rect x="585" y="250" width="70" height="70" rx="4" fill="#15171a"/>
+      <text x="620" y="290" text-anchor="middle" class="on mono" style="font-size:11px">MAX3490</text>
+      <text x="620" y="200" text-anchor="middle" class="on" style="font-weight:600">V0040</text>
+      <text x="620" y="218" text-anchor="middle" class="on" style="font-size:12px;opacity:.85">RS-422 transceiver</text>
+      <text x="620" y="385" text-anchor="middle" class="on" style="font-size:12px;opacity:.85">powered from 3.3 V</text>
+      <g id="vpins"></g>
+
+      <!-- 120 ohm termination across A/B -->
+      <path class="w" style="stroke:var(--mute);stroke-width:2" d="M740 330 V336 l6 3 -12 5 12 5 -12 5 6 3 V360"/>
+      <text x="748" y="349" class="small">120 Ω</text>
+
+      <!-- Encoder -->
+      <text x="1020" y="52" text-anchor="middle" style="font-weight:600;font-size:16px">SSI encoder</text>
+      <text x="1020" y="72" text-anchor="middle" class="small">P+F AHM58N, M23 connector</text>
+      <circle cx="1020" cy="165" r="62" fill="light-dark(#cfd3d8,#3a3e44)" stroke="var(--line)"/>
+      <circle cx="1020" cy="165" r="44" fill="light-dark(#e3e6e9,#2c2f34)"/>
+      <circle cx="1020" cy="165" r="10" fill="light-dark(#8c929a,#6b7178)"/>
+      <rect x="880" y="262" width="280" height="168" rx="8" fill="light-dark(#f4f5f6,#25282c)" stroke="var(--line)"/>
+      <g id="epins"></g>
+
+      <!-- Encoder power comes from header pin 4 (5 V); no separate supply -->
+      <text x="1028" y="470" text-anchor="end" class="small">encoder accepts 4.5–30 V</text>
+      <text x="1028" y="488" text-anchor="end" class="small">draws ≤ 180 mA</text>
+
+      <!-- Relay driver and machine -->
+      <rect x="400" y="605" width="240" height="86" rx="8" fill="light-dark(#f5f1ff,#231d33)" stroke="var(--rly)"/>
+      <text x="520" y="638" text-anchor="middle" style="font-weight:600">Relay driver</text>
+      <text x="520" y="658" text-anchor="middle" class="small">transistor / MOSFET, or a module</text>
+      <text x="520" y="676" text-anchor="middle" class="small">with a logic input</text>
+      <rect x="760" y="612" width="200" height="72" rx="8" fill="none" stroke="var(--ink)" stroke-dasharray="5 4"/>
+      <text x="860" y="642" text-anchor="middle" style="font-weight:600">Machine enable</text>
+      <text x="860" y="662" text-anchor="middle" class="small">relay off = axis stops</text>
+
+      <g id="wires"></g>
+      <g id="dots"></g>
+      <g id="labels"></g>
+    </svg>
+    </div>
+    <div class="key">
+      <span><i style="background:var(--pwr)"></i>3.3 V</span>
+      <span><i style="background:var(--gnd)"></i>GND / 0 V</span>
+      <span><i style="background:var(--clk)"></i>SSI clock (CM5 → encoder)</span>
+      <span><i style="background:var(--dat)"></i>SSI data (encoder → CM5)</span>
+      <span><i style="background:var(--rly)"></i>Relay command</span>
+      <span><i style="background:var(--vin)"></i>5 V to encoder +V (pin 4)</span>
+      <span>Dot = joined · a hop = crossing, not joined</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <section>
+      <h2>Every wire, end to end</h2>
+      <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Signal</th><th>From</th><th>To</th><th>Note</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      </div>
+      <p class="note">The V0040 pin names here are the MAX3490's (DI, RO, Y, Z, A, B), as in <code>docs/bringup.md</code> §1. Match them to the names printed on your board. Some modules print TXD/RXD for DI/RO, and some already have a 120 Ω resistor fitted. The encoder's M23 pin numbers are still to be confirmed from datasheet t155421.</p>
+    </section>
+
+    <section>
+      <h2>Station links</h2>
+      <div class="links">
+        <div class="card"><h3>Debug Probe → debug UART</h3><p>The probe's 3-pin UART lead goes on the CM5's debug UART header and its USB to the station. Serial console, <code>ack</code>, and flashing.</p></div>
+        <div class="card"><h3>USB Ethernet adapter → station</h3><p>Realtek adapter <b>directly</b> in a CM5 USB port, no hub. Board <span class="addr">192.168.2.48/.49</span>, station <span class="addr">192.168.2.44</span>. Boot over TFTP and the operator console. Not the IO board's RJ45.</p></div>
+        <div class="card"><h3>Onboard eth0 → external encoder</h3><p>Board <span class="addr">192.168.3.49</span>, encoder publisher <span class="addr">192.168.3.10:5556</span>. The simulator's adapter during validation.</p></div>
+        <div class="card"><h3>Power</h3><p>The kit's USB-C supply from the mains. It also feeds the encoder through header 5 V, so it carries up to about 180 mA more. Never power the CM5 from the PC.</p></div>
+      </div>
+    </section>
+  </div>
+
+  <section style="margin-top:28px">
+    <h2>Before the first power-up</h2>
+    <ul class="checks">
+      <li><span class="warn">Encoder +V goes to pin 4 (5 V), never to pin 1 or 17 (3.3 V).</span> Pins 2 and 4 sit right beside pin 1: count twice, and check +V and 0 V are not swapped at the M23 end.</li>
+      <li>Encoder 0 V goes to CM5 GND (pin 6, 9 or 14). Without it, the RS-422 levels float and every frame fails.</li>
+      <li>The encoder draws up to about <b>180 mA</b> from the CM5's 5 V rail. Use the kit's USB-C supply, and watch for undervoltage warnings at boot.</li>
+      <li>With power on and the encoder connected, meter the encoder's +V to 0 V at its connector. It needs at least 4.5 V, and a long thin cable eats into the margin above that: keep it above about 4.75 V.</li>
+      <li>5 V never goes to the V0040 or to any GPIO pin.</li>
+      <li>V0040 on <b>3.3 V</b> (pin 1), never 5 V: its RO output goes straight into GPIO9.</li>
+      <li>Clock+/Clock− and Data+/Data− as twisted pairs. One 120 Ω across A/B at the receiver, unless the board already has one.</li>
+      <li>10 kΩ from the relay-driver input to GND, so the relay stays off while the CM5 boots, crashes or halts. GPIO17 cannot drive a relay coil directly.</li>
+      <li>The encoder's V/R and PRESET inputs are unused: leave them as the datasheet says for "unused".</li>
+    </ul>
+  </section>
+</div></div>
+
+<script>
+{
+const NS="http://www.w3.org/2000/svg";
+const el=(g,tag,attrs,text)=>{const n=document.createElementNS(NS,tag);for(const k in attrs)n.setAttribute(k,attrs[k]);if(text!=null)n.textContent=text;document.getElementById(g).appendChild(n);return n};
+
+// 40-pin header: odd pins left column (x=150), even right (x=180), 24 px pitch from y=100
+const pinXY=n=>[(n%2)?150:180,100+24*Math.floor((n-1)/2)];
+const used={1:"var(--pwr)",4:"var(--vin)",6:"var(--gnd)",11:"var(--rly)",17:"var(--pwr)",21:"var(--dat)",23:"var(--clk)"};
+for(let n=1;n<=40;n++){const [x,y]=pinXY(n);el("pins","rect",{x:x-6,y:y-6,width:12,height:12,rx:2,fill:used[n]||"var(--pin)",opacity:used[n]?1:.45,stroke:used[n]?"#fff":"none","stroke-width":used[n]?1.5:0})}
+el("pins","text",{x:142,y:96,class:"small","text-anchor":"end"},"1");
+el("pins","text",{x:190,y:96,class:"small"},"2");
+const pl=[[1,"3V3"],[11,"GPIO17"],[17,"3V3 (spare)"],[21,"GPIO9"],[23,"GPIO11"]];
+for(const [n,t] of pl){const [x,y]=pinXY(n);el("labels","text",{x:126,y:y+(n===11?-8:5),"text-anchor":"end",class:"mono"},`${n} · ${t}`)}
+el("labels","text",{x:200,y:140,class:"mono"},"6 · GND");
+el("labels","text",{x:244,y:117,class:"mono"},"4 · 5V");
+
+// V0040 pins
+const vp=[["VCC",520,200,"l"],["GND",520,240,"l"],["RO",520,320,"l"],["DI",520,364,"l"],["Y",720,220,"r"],["Z",720,250,"r"],["A",720,330,"r"],["B",720,360,"r"]];
+for(const [t,x,y,s] of vp){el("vpins","circle",{cx:x,cy:y,r:5,fill:"#fff",stroke:"var(--pcb2)","stroke-width":2});el("vpins","text",{x:s==="l"?x+12:x-12,y:y+5,"text-anchor":s==="l"?"start":"end",class:"on mono"},t)}
+
+// Encoder connector rows (left edge x=880), and power terminals on the bottom edge
+const ep=[["Clock+",290],["Clock−",315],["Data+",350],["Data−",375]];
+for(const [t,y] of ep){el("epins","circle",{cx:880,cy:y,r:5,fill:"var(--panel)",stroke:"var(--ink)","stroke-width":2});el("epins","text",{x:894,y:y+5,class:"mono"},t)}
+el("epins","text",{x:1040,y:412,"text-anchor":"middle",class:"mono"},"0 V");
+el("epins","text",{x:1120,y:412,"text-anchor":"middle",class:"mono"},"+V");
+el("epins","text",{x:1020,y:300,class:"small"},"pin numbers:");
+el("epins","text",{x:1020,y:318,class:"small"},"datasheet t155421");
+for(const x of [1040,1120])el("epins","circle",{cx:x,cy:430,r:5,fill:"var(--panel)",stroke:"var(--ink)","stroke-width":2});
+
+// Wires. A hop (small arc) marks a crossing that is not joined.
+const hop=y=>`V${y-8} a8 8 0 0 1 0 16`;
+const W=[
+ ["var(--pwr)",`M150 100 H230 V200 H520`],
+ ["var(--gnd)",`M180 148 H250 ${hop(200)} V240 ${hop(340)} ${hop(364)} V500 H1040`],
+ ["var(--gnd)",`M250 240 H520`],
+ ["var(--dat)",`M150 340 H300 V320 H520`],
+ ["var(--clk)",`M150 364 H520`],
+ ["var(--rly)",`M150 220 H50 V640 H400`],
+ ["var(--gnd)",`M520 500 V605`],
+ ["var(--clk)",`M720 220 H800 V290 H880`],
+ ["var(--clk)",`M720 250 H780 V315 H880`],
+ ["var(--dat)",`M880 350 H800 V330 H720`],
+ ["var(--dat)",`M880 375 H780 V360 H720`],
+ ["var(--gnd)",`M1040 430 V500`],
+ ["var(--vin)",`M180 124 H222 a8 8 0 0 1 16 0 H480 V30 H1185 V460 H1120 V430`],
+ ["var(--rly)",`M640 648 H760`],
+];
+for(const [c,d] of W)el("wires","path",{d,class:"w",style:`stroke:${c}`});
+// 10k pull-down from the relay input to the GND rail
+el("wires","path",{d:"M360 640 V600 l-7 4 14 6 -14 6 14 6 -14 6 7 4 V500",class:"w",style:"stroke:var(--gnd);stroke-width:2.2"});
+for(const [x,y] of [[250,240],[360,640],[360,500],[520,500],[1040,500],[740,330],[740,360]])el("dots","circle",{cx:x,cy:y,r:5,fill:"var(--ink)"});
+
+const L=[[380,192,"3.3 V"],[380,232,"GND"],[380,312,"← SSI data"],[380,356,"SSI clock →"],[810,248,"twisted pair"],[810,400,"twisted pair"],[372,560,"10 kΩ pull-down"],[700,492,"common GND rail"],[64,630,"relay command (high = may run)"],[600,22,"5 V from pin 4 → encoder +V"],[662,640,"contact"]];
+for(const [x,y,t] of L)el("labels","text",{x,y,class:"small"},t);
+
+// Wire list
+const R=[
+ ["var(--pwr)","3.3 V","CM5 pin 1 (or 17)","V0040 VCC","3.3 V only"],
+ ["var(--gnd)","GND","CM5 pin 6 (any GND)","V0040 GND","and the common rail"],
+ ["var(--clk)","SSI clock","CM5 pin 23, GPIO11","V0040 DI","driver input"],
+ ["var(--clk)","Clock+ / Clock−","V0040 Y / Z","Encoder Clock+ / Clock−","twisted pair"],
+ ["var(--dat)","Data+ / Data−","Encoder Data+ / Data−","V0040 A / B","120 Ω across A/B"],
+ ["var(--dat)","SSI data","V0040 RO","CM5 pin 21, GPIO9","receiver output"],
+ ["var(--vin)","Encoder +V","CM5 pin 4, 5 V (or pin 2)","Encoder +V","encoder takes 4.5–30 V; draws ≤ 180 mA"],
+ ["var(--gnd)","Encoder 0 V","Common GND rail, CM5 pin 6 (or pin 9 / 14)","Encoder 0 V","same ground as the V0040"],
+ ["var(--rly)","Relay command","CM5 pin 11, GPIO17","Relay driver input","10 kΩ to GND"],
+ ["var(--rly)","Enable","Relay contact","Machine enable circuit","wired by the machine owner"],
+];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+document.getElementById("rows").innerHTML=R.map(([c,s,f,t,n])=>`<tr><td data-l="Signal"><span><span class="sw" style="background:${c}"></span>${esc(s)}</span></td><td data-l="From">${esc(f)}</td><td data-l="To">${esc(t)}</td><td data-l="Note">${esc(n)}</td></tr>`).join("");
+}
+</script>
+
+</body></html>

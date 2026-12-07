@@ -101,7 +101,8 @@
   .k-trip .eicon, .k-fault .eicon, .k-encoder .eicon { background: var(--ired); }
   .k-ack .eicon { background: var(--igreen); }
   .k-ack-refused .eicon, .k-tolerance-refused .eicon { background: var(--iorange); }
-  .k-tolerance .eicon { background: var(--iblue); }
+  .k-tolerance .eicon, .k-position-back .eicon { background: var(--iblue); }
+  .k-position .eicon { background: var(--iorange); }
   .etext { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
   .etime { font-size: 13px; color: var(--label2); font-variant-numeric: tabular-nums; flex: 0 0 auto; }
   .empty { padding: 14px 16px; color: var(--label2); }
@@ -462,7 +463,8 @@
     trip: "M7 7l10 10M17 7L7 17", fault: "M12 6v7M12 17v.01", encoder: "M12 6v7M12 17v.01",
     ack: "M6 12.5l4 4 8-9", "ack-refused": "M12 6v7M12 17v.01", "ack-ignored": "M7 12h10",
     tolerance: "M5 8h14M5 16h14M9 5v6M15 13v6", "tolerance-refused": "M6 18L18 6",
-    channel: "M4 9h14l-3-3M20 15H6l3 3"
+    channel: "M4 9h14l-3-3M20 15H6l3 3",
+    position: "M12 18V6M7 11l5-5 5 5", "position-back": "M12 6v12M7 13l5 5 5-5"
   };
   function renderEvents(msg) {
     var ol = $("events");

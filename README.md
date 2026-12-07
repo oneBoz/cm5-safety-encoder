@@ -27,7 +27,7 @@ formats, calibration and test results are in
 | `tools/host/` | Board helpers: serial console daemon `serialmon.py`, `flash.py` (write the image to the board's eMMC, roll back), `emmc_switch.py` (one-time autoboot switch), TFTP server `tftpd.py`; all macOS and Windows |
 | `scripts/` | `deploy.sh` (tests, then build, then stage `k.img`), tolerance key generation |
 | `openspec/` | Specs and change proposals. The workflow is spec, then code, then host tests, then build, then deploy. |
-| `docs/` | Bring-up guide, station setup guides, screenshots |
+| `docs/` | Bring-up guide, wiring diagram (`wiring.html`), station setup guides, screenshots |
 
 **Setting up a station:** [docs/setup-mac.md](docs/setup-mac.md) covers the
 Mac, which develops, builds and releases. [docs/setup-windows.md](docs/setup-windows.md)
@@ -148,10 +148,11 @@ is shared with other projects; the tools only touch `safety-encoder.*` files.
 
    It stops, leaving the board's image unchanged, if anything does not match.
    `flash.py --rollback` goes back to the previous image. The board autoboots
-   that image from its eMMC (switched once on 2026-12-04, recorded in
-   [docs/board/](docs/board/); check or undo it as in
-   [docs/setup-mac.md](docs/setup-mac.md) §10), so no TFTP server is needed
-   to boot.
+   that image from its eMMC, so no TFTP server is needed to boot. The switch
+   was made on 2026-12-04, reverted the same day for development, and made
+   again on 2026-12-07; the current record is in [docs/board/](docs/board/)
+   (the first one in `docs/board/2026-12-04/`). Check or undo it as in
+   [docs/setup-mac.md](docs/setup-mac.md) §10.
 2. Start the serial console daemon in its own terminal:
 
    ```sh

@@ -19,6 +19,17 @@
 #define CFG_LIMIT_MAX 200000           // PLACEHOLDER, encoder counts, inclusive
 #endif
 
+// ---------------------------------------------------------------- test position
+// Bench notification only: the board logs "POS above <TEST_POS>" when the
+// trusted SSI position rises above it, and "POS back at or below" once it falls
+// to TEST_POS - TEST_POS_HYST or lower. Never trips, never touches the relay.
+#ifndef CFG_TEST_POS
+#define CFG_TEST_POS 2048              // encoder counts (4096 per turn)
+#endif
+#ifndef CFG_TEST_POS_HYST
+#define CFG_TEST_POS_HYST 16           // counts, so a position on the edge does not chatter
+#endif
+
 // ---------------------------------------------------------------- yaw mapping
 #ifndef CFG_YAW_SIGN
 #define CFG_YAW_SIGN 1                 // PLACEHOLDER, +1 or -1
@@ -47,6 +58,10 @@ namespace cfg {
 // Travel window [LIMIT_MIN, LIMIT_MAX], inclusive, in encoder counts.
 constexpr int64_t LIMIT_MIN = CFG_LIMIT_MIN;
 constexpr int64_t LIMIT_MAX = CFG_LIMIT_MAX;
+
+// Bench test position (notification only, see above).
+constexpr uint32_t TEST_POS      = CFG_TEST_POS;
+constexpr uint32_t TEST_POS_HYST = CFG_TEST_POS_HYST;
 
 // SSI encoder: 12 bit multiturn + 12 bit singleturn, then status bit S.
 constexpr unsigned SSI_DATA_BITS        = 24;
@@ -120,6 +135,8 @@ static_assert(LIMIT_MIN >= 0 && LIMIT_MIN <= 16777215,
 static_assert(LIMIT_MAX >= 0 && LIMIT_MAX <= 16777215,
               "LIMIT_MAX must be within the 24-bit range 0..16777215");
 static_assert(LIMIT_MIN < LIMIT_MAX, "LIMIT_MIN must be less than LIMIT_MAX");
+static_assert(TEST_POS <= 16777215, "TEST_POS must be within the 24-bit range 0..16777215");
+static_assert(TEST_POS_HYST <= TEST_POS, "TEST_POS_HYST must not exceed TEST_POS");
 static_assert(YAW_SIGN == 1 || YAW_SIGN == -1, "YAW_SIGN must be +1 or -1");
 static_assert(CROSS_TOL_RAD > 0.0 && CROSS_TOL_RAD < 3.14159,
               "CROSS_TOL_RAD must be in (0, pi)");

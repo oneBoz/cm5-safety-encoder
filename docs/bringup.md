@@ -11,6 +11,9 @@ release) and [setup-windows.md](setup-windows.md) (validation and production).
 
 ## 1. Wiring
 
+The full diagram, with every wire, the station links and the pre-power-up
+checks, is in [wiring.html](wiring.html): open it in a browser.
+
 ### SSI encoder (P+F AHM58N-0BAAAR0BN-1212) through the MAX3490
 
 | Signal | CM5 header | MAX3490 (3.3 V) | Encoder (M23) |
@@ -18,13 +21,17 @@ release) and [setup-windows.md](setup-windows.md) (validation and production).
 | SSI clock out | GPIO11, pin 23 | DI → Y/Z (driver) | Clock+ / Clock− |
 | SSI data in | GPIO9, pin 21 | RO ← A/B (receiver), 120 Ω across A/B | Data+ / Data− |
 | 3.3 V | pin 1 or 17 | VCC | – |
-| GND | pin 6 (any GND) | GND | **0 V of the encoder supply** |
-| Encoder supply | – | – | +V: 10–30 V DC (24 V typical), ≤ 180 mA, from a separate supply |
+| GND | pin 6 (any GND) | GND | **Encoder 0 V** |
+| Encoder supply | pin 4 (or 2), 5 V | – (never 5 V into the MAX3490) | +V: the fitted encoder takes 4.5–30 V DC, draws ≤ 180 mA |
 
 - Encoder M23 pin numbers: take them from datasheet t155421 (connector pin
   assignment table) and the wiring diagram used for this board; record them
   here once confirmed: `Clock+ = __, Clock− = __, Data+ = __, Data− = __, +V = __, 0 V = __`.
-- **Join the encoder supply 0 V to the transceiver/CM5 GND.**
+- **Join the encoder 0 V to the transceiver/CM5 GND.**
+- Encoder +V goes to 5 V (pin 4), never to 3.3 V (pin 1 or 17). With the
+  encoder connected, meter +V to 0 V at its connector: keep it above about
+  4.75 V. The 180 mA comes out of the CM5's USB-C supply, so watch for
+  undervoltage warnings at boot.
 - Encoder inputs V/R (direction) and PRESET are not used: leave them as the
   datasheet specifies for "unused".
 - Unplugged encoder: the MAX3490's fail-safe receiver reads the data line
@@ -111,10 +118,14 @@ On any mismatch it stops, and the image already on the board stays.
 It only ever touches `safety-encoder.*` files: the eMMC's boot partition is
 shared with other projects. Never use U-Boot `reset`: it hangs this board.
 
-U-Boot autoboots `safety-encoder.img` from the eMMC. That was set once, on
-2026-12-04, by `tools/host/emmc_switch.py`, and both settings it changed are
-recorded in [board/](board/); [setup-mac.md](setup-mac.md) §10 says how to
-check or revert it.
+U-Boot autoboots `safety-encoder.img` from the eMMC. `tools/host/emmc_switch.py`
+set that on 2026-12-07 (after a first switch on 2026-12-04 that was reverted
+the same day); the settings it changed are recorded in [board/](board/), the
+first switch's in [board/2026-12-04/](board/2026-12-04/), and
+[setup-mac.md](setup-mac.md) §10 says how to check or revert it. With the
+switch, U-Boot no longer starts USB at power-up (`web_enable=0`), so
+`flash.py` runs `usb start` itself before its download, and retries the
+download up to 3 times while the new link settles.
 
 ### 4.1 The tolerance key
 
@@ -171,6 +182,25 @@ no supervision fault. Otherwise the log says why, e.g.
 (sub-reason `ext-disconnected`, `ext-no-data` or `ext-timeout` in the log),
 `discrepancy`, `overrun`, `output-mismatch`, `net-stale`. The first reason is
 latched until an accepted `ack`; later ones are logged as `also ...`.
+
+### Bench test position (notification only)
+To bench-test the SSI encoder alone, the board logs one line each time the
+trusted position crosses a fixed position, `TEST_POS` in `core/config.h`:
+
+```text
+[   30.004000] POS above 2048 pos=2049
+[   31.120000] POS back at or below 2032 pos=2030
+```
+
+"Back" needs `TEST_POS - TEST_POS_HYST` or lower (16 counts by default), so a
+shaft resting on the edge does not repeat the message. These lines never
+trip and never touch the relay, and they appear whether the board is tripped
+or running. Untrusted frames leave the state as it is. The operator console
+(`tools/se_bridge.py`) shows them in its event list, read from
+`../run/serial.log`. Change the position at build time, e.g.
+`make -C firmware clean && make -C firmware TEST_POS=3000`
+(4096 counts per turn; `TEST_POS_HYST=` sets the band). The position is the raw 24-bit value, so turning
+backwards through 0 wraps to 16777215, which counts as above.
 
 ## 6. Message formats
 
@@ -364,7 +394,7 @@ make -C firmware clean && make -C firmware FAULT=hang-core0   # core 0 hangs 3 s
 cp firmware/kernel_2712.img ../tftpboot/fault.img             # never flash it
 ```
 At the `U-Boot>` prompt (stop the countdown with a key in the serial monitor):
-`tftp 0x80000 fault.img; bootcircle 0x80000`, then `ack`.
+`usb start; tftp 0x80000 fault.img; bootcircle 0x80000`, then `ack`.
 Expected: (a) core 1 hang → the watchdog is no longer retriggered and the
 board resets within 1 s, relay off throughout; (b) core 0 hang → `net-stale`
 trip within 101 ms (relay off), then no watchdog retrigger → reset within 1 s.
@@ -396,7 +426,7 @@ point of coherency by address (`DC CVAC`) just before starting core 1
 | `make -C firmware DIAG=extfe` | bench: external encoder expected at 192.168.2.44 on the frontend network |
 
 Load one without touching the board's eMMC or `k.img`, from the `U-Boot>`
-prompt: `tftp 0x80000 diag.img; bootcircle 0x80000`. After a panic the
+prompt: `usb start; tftp 0x80000 diag.img; bootcircle 0x80000`. After a panic the
 firmware arms the watchdog, so the board returns to U-Boot on its own.
 
 ### Results (fill in during bring-up)

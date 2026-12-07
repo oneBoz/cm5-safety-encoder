@@ -29,6 +29,8 @@ struct MonitorParams {
     SupervisorParams supervisor;
     uint32_t         tolMinUrad = cfg::CROSS_TOL_MIN_URAD;  // runtime bounds, inclusive
     uint32_t         tolMaxUrad = cfg::CROSS_TOL_MAX_URAD;
+    uint32_t         testPos = cfg::TEST_POS;          // bench notification threshold
+    uint32_t         testPosHyst = cfg::TEST_POS_HYST;
 };
 
 // Outcome of Monitor::SetTolerance.
@@ -55,6 +57,8 @@ enum class EventType : uint8_t {
     AckIgnored,    // ack while running
     EncoderFault,  // encoder fault declared (3 invalid frames)
     ExtChange,     // external channel validity changed
+    PosAbove,      // trusted position rose above testPos (notification only)
+    PosBelow,      // and fell back to testPos - testPosHyst or lower
 };
 
 struct MonitorEvent {
@@ -66,6 +70,7 @@ struct MonitorEvent {
     bool       ssiTrusted;
     uint32_t   position;
     uint32_t   tolUrad;      // active cross-check tolerance at the time
+    uint32_t   threshold;    // PosAbove: testPos; PosBelow: testPos - testPosHyst
 };
 
 constexpr size_t MAX_EVENTS_PER_CYCLE = 12;
@@ -128,12 +133,15 @@ private:
     uint32_t       m_tolGen = 0;
     bool           m_prevExtValid = false;
     ExtInvalid     m_prevExtReason = ExtInvalid::None;
+    bool           m_posAbove = false;  // last trusted position was above testPos
 };
 
 // Log line for an event, e.g.
 //   "[   12.345678] TRIP over-limit pos=200001"
 //   "[   12.345678] TRIP ext-fault (ext-timeout) pos=150000"
 //   "[   12.345678] ack rejected: over-limit pos=200001"
+//   "[   12.345678] POS above 2048 pos=2050"
+//   "[   12.345678] POS back at or below 2032 pos=2000"
 size_t FormatEvent(const MonitorEvent &e, char *buf, size_t cap);
 
 // Periodic status line, e.g.

@@ -107,8 +107,8 @@ first power-up:
 
 - [ ] SSI clock: GPIO11 (pin 23) → MAX3490 driver → encoder Clock+/Clock−.
 - [ ] SSI data: encoder Data+/Data− → MAX3490 receiver, with 120 Ω across A/B → GPIO9 (pin 21).
-- [ ] MAX3490 powered from 3.3 V. **The encoder supply's 0 V is joined to CM5 GND.**
-- [ ] Encoder powered from its own 10–30 V DC supply (≤ 180 mA).
+- [ ] MAX3490 powered from 3.3 V. **The encoder's 0 V is joined to CM5 GND.**
+- [ ] Encoder +V on header pin 4 (5 V), not 3.3 V; it takes 4.5–30 V and draws ≤ 180 mA. Meter at least 4.75 V at its connector.
 - [ ] Relay: GPIO17 (pin 11) → transistor or relay-module input, with a **10 kΩ pull-down** to GND. High means energised, which means the axis may run.
 - [ ] The relay contact is in the machine's enable circuit, so a de-energised relay stops the axis. How it is wired in is decided by the machine owner.
 - [ ] External encoder (or the simulator's adapter) on the CM5's onboard `eth0`.
@@ -290,7 +290,7 @@ reach the power switch.
    `python3 tools/host/tftpd.py`.
 2. Start the serial monitor in the foreground, power-cycle, and type any key
    and Enter within 3 s of `Hit any key to stop autoboot`.
-3. At `U-Boot>` type `tftp 0x80000 fault-hang-core1.img; bootcircle 0x80000`.
+3. At `U-Boot>` type `usb start; tftp 0x80000 fault-hang-core1.img; bootcircle 0x80000`.
 4. Stop `tftpd.py` when done. The next power-cycle boots the flashed image
    again.
 

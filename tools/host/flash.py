@@ -8,7 +8,8 @@ only way that file changes (design D10 of add-station-setup-guides):
   2. open the Debug Probe (stop the serial monitor first) and serve the image,
      only it, over TFTP as flash-<sha8>.img;
   3. you power-cycle the board; the script stops U-Boot's countdown;
-  4. tftp the image to 0x1000000 and check its size and CRC-32;
+  4. start USB (the boot cable's adapter), tftp the image to 0x1000000 and
+     check its size and CRC-32;
   5. write it as safety-encoder.new, read it back, check the CRC-32;
   6. rename: safety-encoder.img -> .prev, .new -> .img; read back again;
   7. boot it and wait for its build ID and `TRIP power-up`.
@@ -41,8 +42,9 @@ from uboot import EMMC, Session, UBootError, open_probe  # noqa: E402
 PREFIX = "safety-encoder."
 IMG, PREV, NEW = PREFIX + "img", PREFIX + "prev", PREFIX + "new"
 LOAD_ADDR, CHECK_ADDR, RUN_ADDR = 0x1000000, 0x4000000, 0x80000
+TFTP_ATTEMPTS = 3
 BOOT_CMD = f"if fatload {EMMC} {RUN_ADDR:#x} {IMG}; then bootcircle {RUN_ADDR:#x}; fi"
-ALLOWED = {"help", "fatls", "tftp", "crc32", "fatwrite", "fatload", "mv", "rm", "echo", "bootcircle"}
+ALLOWED = {"help", "fatls", "usb", "tftp", "crc32", "fatwrite", "fatload", "mv", "rm", "echo", "bootcircle"}
 FILE_ARG = {"fatwrite": [4], "mv": [3, 4], "rm": [3]}   # word positions of file names: fatwrite mmc 0:1 <addr> <name>
 
 
@@ -56,6 +58,8 @@ def guard(cmd):
             continue
         if argv[0] not in ALLOWED:
             raise UBootError("guard", f"refusing to send {argv[0]!r}: not in flash.py's command list")
+        if argv[0] == "usb" and argv[1:] != ["start"]:
+            raise UBootError("guard", f"refusing to send {stmt.strip()!r}: only 'usb start'")
         for i in FILE_ARG.get(argv[0], []):
             if i >= len(argv) or not argv[i].startswith(PREFIX):
                 raise UBootError("guard", f"refusing to touch {argv[i] if i < len(argv) else '?'!r}: "
@@ -162,7 +166,18 @@ class Flasher:
         self._report_leftovers(ours)
 
         self.step(f"TFTP {tftp_name} into RAM at {LOAD_ADDR:#x}")
-        rc, out = self.s.run_rc(f"tftp {LOAD_ADDR:#x} {tftp_name}", timeout=60, step="TFTP transfer")
+        # The USB Ethernet adapter only exists once USB is started. U-Boot's
+        # preboot does that only while web_enable=1; a board switched to eMMC
+        # boot (web_enable=0) has no network until this. Harmless if started.
+        rc, out = self.s.run_rc("usb start", timeout=30, step="start USB")
+        if rc != 0:
+            raise UBootError("start USB", "usb start failed", out.encode()[-400:])
+        # A freshly started adapter (and the station's port, which renegotiates
+        # with it) can miss the first ARP exchanges: retry. Only RAM is written.
+        for _ in range(TFTP_ATTEMPTS):
+            rc, out = self.s.run_rc(f"tftp {LOAD_ADDR:#x} {tftp_name}", timeout=60, step="TFTP transfer")
+            if rc == 0:
+                break
         m = re.search(r"Bytes transferred = (\d+)", out)
         if rc != 0 or not m:
             raise UBootError("TFTP transfer", "the transfer failed (boot cable in the USB adapter? "

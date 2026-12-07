@@ -174,8 +174,8 @@ first power-up, tick this list:
 
 - [ ] SSI clock: GPIO11 (pin 23) → MAX3490 driver → encoder Clock+/Clock−.
 - [ ] SSI data: encoder Data+/Data− → MAX3490 receiver, with 120 Ω across A/B → GPIO9 (pin 21).
-- [ ] MAX3490 powered from 3.3 V. **The encoder supply's 0 V is joined to CM5 GND.**
-- [ ] Encoder powered from its own 10–30 V DC supply (≤ 180 mA).
+- [ ] MAX3490 powered from 3.3 V. **The encoder's 0 V is joined to CM5 GND.**
+- [ ] Encoder +V on header pin 4 (5 V), not 3.3 V; it takes 4.5–30 V and draws ≤ 180 mA. Meter at least 4.75 V at its connector.
 - [ ] Relay: GPIO17 (pin 11) → transistor or relay-module input, with a **10 kΩ pull-down** to GND.
 - [ ] The relay contact is in the machine's enable circuit, so a de-energised relay stops the axis. The machine owner decides how it is wired in.
 - [ ] CM5 onboard `eth0`: to the external encoder (production), or to adapter B (validation with the simulator).
@@ -277,9 +277,12 @@ sepy tools\host\flash.py --release $rel --wait 300
 Any `STOP at <step>` means the old image is still in place: see section 11.
 
 **Step 5: the one-time switch** (only for a board that still boots over
-TFTP). This board was switched on 2026-12-04; the record is in
-`docs\board\`, and `sepy tools\host\emmc_switch.py --check` confirms it.
-For another board, after its other users have agreed, flash first (step 4),
+TFTP). This board was switched on 2026-12-07 (a first switch on 2026-12-04
+was reverted the same day); the record is in `docs\board\`, and
+`sepy tools\host\emmc_switch.py --check` confirms it. To switch a board
+again, first move `docs\board\uboot-env-before.txt` and `uboot-env-after.txt`
+aside (the script refuses while they exist). For another board, after its
+other users have agreed, flash first (step 4),
 then, with the serial monitor closed:
 
 ```powershell
@@ -343,7 +346,7 @@ release folder.
    window. Fault images are never flashed.
 2. Power-cycle the CM5. During U-Boot's 3-second countdown, press Enter in
    the serial monitor's window: the board stops at `U-Boot>`.
-3. Type `tftp 0x80000 fault-hang-core1.img; bootcircle 0x80000`.
+3. Type `usb start; tftp 0x80000 fault-hang-core1.img; bootcircle 0x80000`.
 4. Type `ack` once the board is healthy.
 5. 3 s later core 1 hangs. The board must reset within 1 s, with the relay
    off throughout, then boot the flashed image from the eMMC again.

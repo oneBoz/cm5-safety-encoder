@@ -39,6 +39,7 @@ void Monitor::AddEvent(MonitorOutputs *o, EventType t, TripReason r) {
     e.ssiTrusted = m_encStatus.trusted;
     e.position = m_encStatus.position;
     e.tolUrad = m_tolUrad;
+    e.threshold = t == EventType::PosBelow ? m_p.testPos - m_p.testPosHyst : m_p.testPos;
 }
 
 void Monitor::FillSnapshot(MonitorOutputs *o) {
@@ -99,6 +100,18 @@ MonitorOutputs Monitor::Step(const MonitorInputs &in) {
         AddEvent(&o, EventType::ExtChange, TripReason::None);
         m_prevExtValid = m_extStatus.valid;
         m_prevExtReason = m_extStatus.reason;
+    }
+    // Bench test position: notification only, independent of the trip state.
+    // Untrusted frames leave the state as it is (the position is held).
+    if (m_encStatus.trusted) {
+        uint32_t p = m_encStatus.position;
+        if (!m_posAbove && p > m_p.testPos) {
+            m_posAbove = true;
+            AddEvent(&o, EventType::PosAbove, TripReason::None);
+        } else if (m_posAbove && p <= m_p.testPos - m_p.testPosHyst) {
+            m_posAbove = false;
+            AddEvent(&o, EventType::PosBelow, TripReason::None);
+        }
     }
     if (r.ackAccepted) AddEvent(&o, EventType::AckAccepted, TripReason::None);
     if (r.ackRejected) AddEvent(&o, EventType::AckRejected, r.ackBlockedBy);
@@ -167,6 +180,12 @@ size_t FormatEvent(const MonitorEvent &e, char *buf, size_t cap) {
     case EventType::ExtChange:
         if (e.extInvalid == ExtInvalid::None) t.Str("external channel valid");
         else t.Str("external channel invalid: ").Str(ExtInvalidName(e.extInvalid));
+        break;
+    case EventType::PosAbove:
+        t.Str("POS above ").U32(e.threshold);
+        break;
+    case EventType::PosBelow:
+        t.Str("POS back at or below ").U32(e.threshold);
         break;
     }
     if (e.type != EventType::ExtChange && e.type != EventType::AckIgnored) {

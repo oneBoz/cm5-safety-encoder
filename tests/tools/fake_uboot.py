@@ -43,7 +43,7 @@ def _write(path, data):
 COUNTDOWN = b"\x1b[2KHit any key to stop autoboot: "
 PROMPT = b"U-Boot> "
 KNOWN = {"version", "help", "printenv", "setenv", "saveenv", "echo", "run", "fatls", "fatload",
-         "fatwrite", "mv", "rm", "crc32", "tftp", "bootcircle", "mmc", "ping"}
+         "fatwrite", "mv", "rm", "crc32", "tftp", "bootcircle", "mmc", "ping", "usb"}
 
 BOARD_ENV = {
     "bootcmd": "run circle_boot_tftp",
@@ -133,6 +133,7 @@ class FakeUBoot:
     def power_cycle(self):
         self.env = dict(self.saved_env)
         self.ram = {}
+        self.usb_started = False
         self.inbuf.clear()
         if self.faults.get("no_countdown"):
             self.state = "off"
@@ -140,6 +141,7 @@ class FakeUBoot:
         self._emit(b"\r\nU-Boot 2026.07-g29ac9eb0e3a9-dirty (fake)\r\n\r\nDRAM:  4 GiB\r\n"
                    b"Loading Environment from FAT... OK\r\n")
         if self.env.get("web_enable") == "1":
+            self.usb_started = True       # web_preboot runs "usb start"
             self._emit(b"Web loader: asking 192.168.2.44 for test.img\r\n")
             self.tftp_requests.append(self.env.get("web_file", "test.img"))
             self._emit(b"Web loader: no test.img, continuing boot\r\n")
@@ -398,8 +400,25 @@ class FakeUBoot:
         self.say(f"CRC32 for {addr:08x} ... {addr + size - 1:08x} ==> {crc:08x}\n")
         return 0
 
+    def c_usb(self, a):
+        if a != ["start"]:
+            self.say("usb - USB sub-system\n")
+            return 1
+        if self.usb_started:
+            self.say("USB is already started.\n")
+        else:
+            self.usb_started = True
+            self.say("starting USB...\nBus usb@200000: 1 USB Device(s) found\n")
+        return 0
+
     def c_tftp(self, a):
         addr, name = int(a[0], 16), a[1]
+        if not self.usb_started:          # only the onboard eth0, no cable: fails at once
+            return 1
+        if self.faults.get("arp_first") and not getattr(self, "_arp_missed", False):
+            self._arp_missed = True       # a freshly started adapter misses the first ARP
+            self.say("Loading: *\nARP Retry count exceeded; starting again\n")
+            return 1
         self.tftp_requests.append(name)
         self.say(f"Using r8152_eth device\nTFTP from server 192.168.2.44; our IP address is 192.168.2.48\n"
                  f"Filename '{name}'.\nLoad address: {addr:#x}\nLoading: *")

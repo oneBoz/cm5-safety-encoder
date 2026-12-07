@@ -190,7 +190,7 @@ class FlashTest(unittest.TestCase):
         b = self.b
         b.flash(self.A, "SE-A")
         verbs = [l.split()[0] for l in b.board.lines]
-        order = [verbs.index(v) for v in ("fatls", "tftp", "crc32", "fatwrite", "fatload", "mv", "if")]
+        order = [verbs.index(v) for v in ("fatls", "usb", "tftp", "crc32", "fatwrite", "fatload", "mv", "if")]
         self.assertEqual(order, sorted(order))
         sent = bytes(b.board.received).decode()
         for word in ("ack", "reset", "setenv", "saveenv"):
@@ -201,6 +201,26 @@ class FlashTest(unittest.TestCase):
         for l in b.board.lines:                               # never loaded to the run address unverified
             if l.startswith("tftp"):
                 self.assertIn("0x1000000", l)
+
+    def test_switched_board_starts_usb_before_tftp(self):
+        # 2026-12-07: after emmc_switch (web_enable=0) the preboot no longer
+        # starts USB, and tftp failed at once with rc=1 and no output.
+        b = self.b
+        b.board.saved_env["web_enable"] = "0"
+        b.flash(self.A, "SE-A")
+        self.assertEqual(b.board.boots, ["SE-A"])
+        b.others_unchanged(self)
+
+    def test_first_tftp_arp_miss_is_retried(self):
+        # 2026-12-07: right after "usb start" the first tftp hit
+        # "ARP Retry count exceeded"; a second attempt is only a RAM load.
+        b = self.b
+        b.board.saved_env["web_enable"] = "0"
+        b.board.faults["arp_first"] = True
+        b.flash(self.A, "SE-A")
+        self.assertEqual(b.board.boots, ["SE-A"])
+        self.assertEqual(sum(l.startswith("tftp") for l in b.board.lines), 2)
+        b.others_unchanged(self)
 
     def test_wrong_build_id_stops(self):
         with self.assertRaises(uboot.UBootError) as e:
@@ -271,7 +291,7 @@ class FlashTest(unittest.TestCase):
         before = list(b.board.lines)
         for cmd in ("rm mmc 0:1 kernel_2712.img", "fatwrite mmc 0:1 0x1000000 k.img 10",
                     "mv mmc 0:1 safety-encoder.img u-boot.bin", "setenv bootcmd x", "saveenv",
-                    "reset", "ack", "fatls mmc 0:1 /; reset"):
+                    "reset", "ack", "fatls mmc 0:1 /; reset", "usb reset", "usb stop"):
             with self.assertRaises(uboot.UBootError, msg=cmd):
                 b.session.run(cmd)
         self.assertEqual(b.board.lines, before)
