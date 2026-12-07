@@ -27,7 +27,7 @@
 ## 6. Overview page and links
 
 - [x] 6.1 Build `docs/tutorial/index.html` (D3): system map, boot chain, lesson ladder linking every `L*.md`, the D6 safety table; no commands; light/dark and phone width; verify every link resolves (`grep -o 'href="L[^"]*"'` against the files) and by viewing it in a browser in both themes
-- [ ] 6.2 Link the tutorial from `README.md` and add a "new to the board? start with the tutorial" pointer to `docs/bringup.md` and `docs/setup-mac.md`; verify the links resolve on GitHub
+- [x] 6.2 Link the tutorial from `README.md` and add a "new to the board? start with the tutorial" pointer to `docs/bringup.md` and `docs/setup-mac.md`; verify the links resolve on GitHub
 
 ## 7. Integration
 
