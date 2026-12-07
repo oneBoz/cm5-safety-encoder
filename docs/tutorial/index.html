@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Overview of the beginner tutorial (openspec add-beginner-tutorial, design D3).
+     Stable content only: no commands or outputs; those live in the L*.md lessons. -->
+<title>CM5 Safety Tutorial</title>
+<style>
+:root{color-scheme:light dark;
+--bg:#eef0f2;--panel:#fff;--ink:#121417;--mute:#5a606a;--line:#cbd0d6;
+--uart:#c26a00;--eth:#1f6fd1;--emmc:#2f8f55;--code:#7a3fd1;--safe:#b3261e;--chip:#e6e9ed}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--uart:#ffad42;--eth:#6aaaff;--emmc:#5fd38f;--code:#b897ff;--safe:#ff8a80;--chip:#2a2e34}}
+:root[data-theme=dark]{
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--uart:#ffad42;--eth:#6aaaff;--emmc:#5fd38f;--code:#b897ff;--safe:#ff8a80;--chip:#2a2e34}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.wrap{max-width:1120px;margin:0 auto;padding:clamp(24px,4vw,48px) max(16px,4vw)}
+h1{font-size:clamp(30px,4.2vw,44px);line-height:1.08;letter-spacing:-.02em;margin:0 0 10px;font-weight:650}
+h2{font-size:22px;margin:40px 0 12px;font-weight:650;letter-spacing:-.01em}
+.lede{color:var(--mute);max-width:68ch;margin:0}
+.lede b{color:var(--ink)}
+.warn{margin-top:16px;padding:12px 16px;border-left:4px solid var(--safe);background:var(--panel);border-radius:8px;font-size:15px;max-width:68ch}
+.sheet{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px}
+.scroll{overflow-x:auto}
+svg{display:block;width:100%;height:auto;min-width:720px}
+svg text{font-family:system-ui,-apple-system,sans-serif;font-size:14px;fill:var(--ink)}
+svg .m{fill:var(--mute);font-size:12.5px}
+svg .mono{font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+.box{fill:var(--panel);stroke:var(--line);stroke-width:1.5}
+.w{fill:none;stroke-width:3;stroke-linecap:round}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute);padding:10px 6px 2px}
+.key span{display:inline-flex;align-items:center;gap:8px}
+.key i{width:24px;height:4px;border-radius:2px;display:inline-block}
+ol.ladder{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+ol.ladder a{display:block;height:100%;text-decoration:none;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;transition:border-color .15s}
+ol.ladder a:hover,ol.ladder a:focus-visible{border-color:var(--ink);outline:none}
+.n{display:inline-block;font:600 12px ui-monospace,Menlo,monospace;padding:2px 7px;border-radius:6px;background:var(--chip);margin-bottom:6px}
+.t{display:block;font-weight:650;margin-bottom:4px}
+.d{display:block;color:var(--mute);font-size:14.5px}
+.tag{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:0}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:15px}
+th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:550}
+tr:last-child td{border-bottom:0}
+footer{margin-top:40px;color:var(--mute);font-size:14px}
+a{color:var(--eth)}
+@media(max-width:560px){th,td{padding:8px 10px}table{font-size:14px}}
+</style>
+</head><body>
+<div class="wrap">
+  <h1>CM5 safety device: the tutorial</h1>
+  <p class="lede">Eight short lessons take you from <b>a board on the desk</b> to <b>understanding how this safety monitor boots, talks and fails safe</b>. Each lesson adds one piece, and you see it working before moving on. The steps and the expected output for each one are in the lessons; this page is the map.</p>
+  <p class="warn"><b>An educational demonstrator, not a certified safety device.</b> It follows real safety practice (a defined safe state, fail-safe output, latched trips, a watchdog), but must not protect people or machines.</p>
+
+  <h2>What talks to what</h2>
+  <div class="sheet"><div class="scroll">
+  <svg viewBox="0 0 960 330" role="img" aria-label="The Mac connects to the CM5 by the Debug Probe on the debug UART and by Ethernet through the Realtek USB adapter; the CM5's onboard Ethernet goes to the encoder network; its 40-pin header goes to the SSI encoder and the relay.">
+    <rect class="box" x="20" y="40" width="250" height="250" rx="12"/>
+    <text x="40" y="72" style="font-weight:650;font-size:16px">Mac (the station)</text>
+    <text x="40" y="94" class="m">serialmon.py, tftpd.py, flash.py</text>
+    <text x="40" y="150" class="mono">USB</text>
+    <text x="40" y="230" class="mono">en7 192.168.2.44</text>
+
+    <rect class="box" x="430" y="40" width="290" height="250" rx="12"/>
+    <text x="450" y="72" style="font-weight:650;font-size:16px">CM5 on the IO board</text>
+    <text x="450" y="94" class="m">eMMC: bootfs (FAT) with U-Boot + images</text>
+    <text x="450" y="150" class="mono">debug UART (3 pins)</text>
+    <text x="450" y="230" class="mono">Realtek USB adapter</text>
+    <text x="450" y="250" class="m">U-Boot .48, firmware .49</text>
+    <text x="450" y="200" class="mono">onboard RJ45</text>
+    <text x="450" y="120" class="mono">40-pin header</text>
+
+    <path class="w" style="stroke:var(--uart)" d="M120 145 H440"/>
+    <rect x="250" y="130" width="118" height="30" rx="6" fill="var(--chip)"/>
+    <text x="309" y="150" text-anchor="middle" style="font-size:13px">Debug Probe</text>
+    <path class="w" style="stroke:var(--eth)" d="M180 225 H440"/>
+    <text x="310" y="215" text-anchor="middle" class="m">Ethernet cable</text>
+
+    <path class="w" style="stroke:var(--eth);stroke-dasharray:6 6" d="M560 195 H800"/>
+    <rect class="box" x="800" y="175" width="140" height="44" rx="10"/>
+    <text x="870" y="195" text-anchor="middle" style="font-size:13px">encoder network</text>
+    <text x="870" y="211" text-anchor="middle" class="m">192.168.3.x</text>
+    <path class="w" style="stroke:var(--code);stroke-dasharray:6 6" d="M560 115 H800"/>
+    <rect class="box" x="800" y="90" width="140" height="52" rx="10"/>
+    <text x="870" y="112" text-anchor="middle" style="font-size:13px">SSI encoder</text>
+    <text x="870" y="129" text-anchor="middle" style="font-size:13px">relay (GPIO17)</text>
+    <text x="870" y="245" text-anchor="middle" class="m">dashed: from L7</text>
+  </svg></div>
+  <div class="key"><span><i style="background:var(--uart)"></i>UART: text both ways (L1, L4)</span><span><i style="background:var(--eth)"></i>Ethernet (L3, L5)</span><span><i style="background:var(--code)"></i>encoder and relay wiring (L7)</span></div>
+  </div>
+
+  <h2>From power-on to your program</h2>
+  <div class="sheet"><div class="scroll">
+  <svg viewBox="0 0 960 200" role="img" aria-label="Boot chain: Pi bootloader reads config.txt and starts U-Boot; U-Boot counts down, then loads an image from the eMMC or over TFTP and starts it with bootcircle; the Circle program runs.">
+    <g>
+      <rect class="box" x="10" y="40" width="200" height="110" rx="12"/>
+      <text x="28" y="70" style="font-weight:650">1  Pi bootloader</text>
+      <text x="28" y="94" class="m">reads config.txt on the</text>
+      <text x="28" y="112" class="m">eMMC: kernel=u-boot.bin</text>
+      <text x="28" y="136" class="m">lesson L1</text>
+    </g>
+    <path class="w" style="stroke:var(--mute)" d="M212 95 H252 m-8 -6 l8 6 -8 6"/>
+    <g>
+      <rect class="box" x="256" y="40" width="300" height="110" rx="12"/>
+      <text x="274" y="70" style="font-weight:650">2  U-Boot</text>
+      <text x="274" y="94" class="m">settings, then a 3 s countdown (key = prompt)</text>
+      <text x="274" y="112" class="m">loads an image to 0x80000, then bootcircle</text>
+      <text x="274" y="136" class="m">lessons L2, L3, L6</text>
+    </g>
+    <path class="w" style="stroke:var(--emmc)" d="M400 152 V178 H130"/>
+    <text x="140" y="172" class="m" style="fill:var(--emmc)">from the eMMC (autoboot, L6)</text>
+    <path class="w" style="stroke:var(--eth)" d="M500 152 V178 H560"/>
+    <text x="566" y="182" class="m" style="fill:var(--eth)">or by hand over TFTP (L3, L5)</text>
+    <path class="w" style="stroke:var(--mute)" d="M558 95 H598 m-8 -6 l8 6 -8 6"/>
+    <g>
+      <rect class="box" x="602" y="40" width="340" height="110" rx="12"/>
+      <text x="620" y="70" style="font-weight:650">3  Your Circle program</text>
+      <text x="620" y="94" class="m">kernel_2712.img: C++, no operating system</text>
+      <text x="620" y="112" class="m">the safety monitor is one (core 1: 1 ms cycle)</text>
+      <text x="620" y="136" class="m">lessons L3, L4, L5, L7</text>
+    </g>
+  </svg></div></div>
+
+  <h2>The lessons</h2>
+  <ol class="ladder">
+    <li><a href="L0-the-map.md"><span class="n">L0</span><span class="t">The map</span><span class="d">The hardware, the cables, the boot chain. What you need before you start.</span></a></li>
+    <li><a href="L1-hear-the-board.md"><span class="n">L1</span><span class="t"><span class="tag" style="background:var(--uart)"></span>Hear the board</span><span class="d">The Debug Probe and the UART: watch U-Boot speak, with no code.</span></a></li>
+    <li><a href="L2-drive-uboot.md"><span class="n">L2</span><span class="t">Drive U-Boot</span><span class="d">Stop the countdown and read the board's settings, without changing them.</span></a></li>
+    <li><a href="L3-first-circle-app.md"><span class="n">L3</span><span class="t"><span class="tag" style="background:var(--code)"></span>First Circle program</span><span class="d">Build a sample, send it over Ethernet, and watch the ACT LED flash.</span></a></li>
+    <li><a href="L4-uart.md"><span class="n">L4</span><span class="t"><span class="tag" style="background:var(--uart)"></span>The UART, both ways</span><span class="d">The monitor's log on the Mac, and the one command it accepts: <code>ack</code>.</span></a></li>
+    <li><a href="L5-ethernet.md"><span class="n">L5</span><span class="t"><span class="tag" style="background:var(--eth)"></span>Ethernet</span><span class="d">Two network stacks, two ports, fixed addresses, and a ping that answers.</span></a></li>
+    <li><a href="L6-make-it-permanent.md"><span class="n">L6</span><span class="t"><span class="tag" style="background:var(--emmc)"></span>Make it permanent</span><span class="d">Flash the eMMC safely: checked, a copy of the old image kept, one command back.</span></a></li>
+    <li><a href="L7-the-safety-device.md"><span class="n">L7</span><span class="t"><span class="tag" style="background:var(--safe)"></span>The safety device</span><span class="d">Two cores, the 1 ms cycle, and why it starts tripped and refuses <code>ack</code>.</span></a></li>
+  </ol>
+
+  <h2>The safety idea in each lesson</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Lesson</th><th>Safety idea</th></tr></thead>
+    <tbody>
+      <tr><td>L1–L2</td><td>The UART is the board's voice before any network. The boot settings are recorded configuration you can check and revert, and the board is shared.</td></tr>
+      <tr><td>L3</td><td>Bare metal: predictable timing, and you own every fault. U-Boot will run whatever comes over the cable, so the finished device doesn't boot that way.</td></tr>
+      <tr><td>L4</td><td>Only a person at the serial console can acknowledge a trip. No network message can.</td></tr>
+      <tr><td>L5</td><td>Encoder data on its own network, with fixed addresses and no DHCP.</td></tr>
+      <tr><td>L6</td><td>Never boot an unchecked image: SHA-256, a CRC read-back, and the previous image kept.</td></tr>
+      <tr><td>L7</td><td>De-energise to trip, start tripped, latch the first reason, strict <code>ack</code>, watchdog.</td></tr>
+    </tbody>
+  </table></div>
+
+  <footer>Lessons: <code>docs/tutorial/L0–L7</code>. More reference: <a href="../bringup.md">bringup.md</a> · <a href="../setup-mac.md">setup-mac.md</a> · <a href="../wiring.html">wiring.html</a></footer>
+</div>
+</body></html>

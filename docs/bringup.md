@@ -9,6 +9,9 @@ release) and [setup-windows.md](setup-windows.md) (validation and production).
 > Educational demonstrator, **not** a certified safety device. The safe state
 > is *relay de-energised*; every trip is latched; the board starts tripped.
 
+New to the board? Start with the [beginner tutorial](tutorial/index.html)
+(lessons L0 to L7). This page is the reference it points to.
+
 ## 1. Wiring
 
 The full diagram, with every wire, the station links and the pre-power-up

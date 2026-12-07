@@ -10,6 +10,9 @@ numbers, so the same step can be compared side by side.
 > Educational demonstrator, **not** a certified safety device. The safe state
 > is *relay de-energised*; every trip is latched; the board starts tripped.
 
+New to the board? The [beginner tutorial](tutorial/index.html) explains, step
+by step, what this guide's commands do (UART, U-Boot, Circle, Ethernet, eMMC).
+
 Reference material stays where it is:
 - wiring tables, message formats, calibration theory and bring-up results:
   [bringup.md](bringup.md);
