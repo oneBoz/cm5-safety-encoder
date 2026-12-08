@@ -311,14 +311,17 @@
     } else if (!on) {
       set("conn", s ? "No reply for " + Math.floor((Date.now() - lastOk) / 1000) + " s" : "Connecting…");
       set("stitle", "Board not responding");
-      set("ssub", "No valid status reply" + (s ? " from " + s.board : "") + ". The board keeps protecting the axis on its own; this page only shows it.");
+      set("ssub", (s && s.source === "serial"
+        ? "No new STATUS line in the serial log. Is tools/host/serialmon.py running, and the board running its firmware?"
+        : "No valid status reply" + (s ? " from " + s.board : "") + ".") +
+        " The board keeps protecting the axis on its own; this page only shows it.");
     } else {
-      set("conn", "Connected · 10 Hz");
+      set("conn", s.source === "serial" ? "Serial log · 1 Hz" : "Connected · 10 Hz");
       set("stitle", state === "running" ? "Running" : "Tripped: " + s.reason);
       set("ssub", state === "running" ? "All checks passing. The axis may move." : reasonText(s));
     }
     $("ackhint").hidden = state !== "tripped";
-    if (s) set("meta", "CM5 at " + s.board.split(":")[0] + " · build " + s.build + " · boot id " + hex8(s.boot_id) + (on ? " · up " + uptime(s.uptime_ms) : ""));
+    if (s) set("meta", (s.source === "serial" ? "Serial-only mode (no Ethernet)" : "CM5 at " + s.board.split(":")[0]) + " · build " + s.build + " · boot id " + hex8(s.boot_id) + (on ? " · up " + uptime(s.uptime_ms) : ""));
 
     set("relay", state === "running" ? "On" : state === "tripped" ? "Off" : "Unknown");
     var ev = state === "running" ? lastEvent(["ack"]) : state === "tripped" ? lastEvent(["trip"]) : null;
@@ -366,10 +369,12 @@
     // tolerance controls
     set("tolactive", on ? fix(s.tolerance, 3) + " rad · generation " + s.generation : "—");
     var b = on ? s.tol_bounds : null;
-    set("bounds", b ? fix(b.min, 3) + " to " + fix(b.max, 3) + " rad (build-time)" : on ? "Unavailable (firmware without status v3)" : "—");
+    var serial = on && s.source === "serial";
+    set("bounds", serial ? "Tolerance changes need the Ethernet link: not available in serial-only mode"
+      : b ? fix(b.min, 3) + " to " + fix(b.max, 3) + " rad (build-time)" : on ? "Unavailable (firmware without status v3)" : "—");
     var inp = $("tolin");
     if (b) { inp.min = b.min; inp.max = b.max; }
-    ["tolin", "minus", "plus", "apply"].forEach(function (id) { $(id).disabled = !on || applying; });
+    ["tolin", "minus", "plus", "apply"].forEach(function (id) { $(id).disabled = !on || applying || serial; });
     hint(state, d);
 
     // diagnostics
@@ -391,6 +396,7 @@
     var v = parseFloat($("tolin").value), s = st;
     var t = "", b = "";
     if (state === "offline") { t = "Unavailable."; b = "Changes need a reply from the board."; }
+    else if (s.source === "serial") { t = "Unavailable in serial-only mode."; b = "Start the bridge without --serial-only, with the Ethernet cable connected, to change the tolerance."; }
     else if (isNaN(v)) { t = ""; b = "Tighter values apply at any time; looser ones only while tripped."; }
     else if (s.tol_bounds && (v < s.tol_bounds.min || v > s.tol_bounds.max)) { t = "Outside the bounds."; b = "The board accepts " + fix(s.tol_bounds.min, 3) + " to " + fix(s.tol_bounds.max, 3) + " rad; nothing will be sent."; }
     else if (v > s.tolerance + 1e-9 && state === "running") { t = "Looser than active: refused while running."; b = "The board only applies a looser tolerance while tripped."; }

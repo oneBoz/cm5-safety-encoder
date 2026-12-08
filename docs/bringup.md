@@ -337,6 +337,26 @@ tools/se_bridge.py --board-host 127.0.0.1 --board-port 15002 --log tests/build/f
 Open **exactly the printed URL** in a browser on the same Mac. The page follows
 the Mac's light or dark appearance and loads nothing from the internet.
 
+**Serial-only mode** (no Ethernet cable, or no key on this Mac):
+
+```sh
+tools/host/serialmon.py &                # must be running: the bridge reads its log
+tools/se_bridge.py --serial-only         # status and events from ../run/serial.log only
+```
+
+Everything comes from the board's serial console log: no UDP and no tolerance
+key. The page's pill reads `Serial log · 1 Hz`. Compared with the normal mode:
+- the status is the board's once-a-second `STATUS` line, so it updates at 1 Hz;
+- state, reason, position, external-channel state, counters and tolerance
+  come from that line; the travel window and tolerance bounds come from the
+  boot's `window [...]` line, and the build and boot id from its start-up lines;
+- the **cross-check distance is not shown** ("n/a"), because the log doesn't
+  carry it;
+- **tolerance changes are disabled** (the bridge answers 409), because they
+  need the signed UDP exchange;
+- *Board not responding* appears when no new `STATUS` line has arrived for
+  2.5 s, or the log has stopped growing.
+
 ![Operator console, running](img/console-running-light.png)
 
 What each section shows (all from the board, refreshed 10 times a second):

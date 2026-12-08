@@ -87,6 +87,89 @@ def _read_tail(path, nbytes):
     return lines
 
 
+# Serial-only status (se_bridge.py --serial-only): the latest STATUS line of the
+# newest boot, plus the build, window and tolerance-generation lines.
+STATUS_RE = re.compile(
+    r"^STATUS (?:running|tripped: (\S+)) pos=(\d+|untrusted)"
+    r"(?: yaw=([+-]\d+\.\d+) pitch=([+-]\d+\.\d+)| ext=(\S+))"
+    r" ssi_bad=(\d+) ext_rej=(\d+) cyc_max=(\d+)us gap_max=(\d+)us tol=(\d+\.\d+)$")
+BUILD_RE = re.compile(r"^safety-encoder (\S+), built ")
+WINDOW_RE = re.compile(r"^window \[(\d+), (\d+)\] counts, cross tolerance \d+ urad "
+                       r"\(runtime bounds \[(\d+), (\d+)\]\)")
+TOL_GEN_RE = re.compile(r"^TOL .*\(gen (\d+)\)")
+
+
+def read_serial_status(path=DEFAULT_LOG, tail_bytes=TAIL_BYTES):
+    """The newest boot's latest STATUS line as a status dict shaped like the
+    status interface's (se_protocol.decode_xrsp), or None if there is none.
+
+    Fields the serial line does not carry are None: distance (the cross-check
+    distance is not logged), and limits/tol_bounds when the start-up "window"
+    line was not captured. "board_s" is the STATUS line's board time, used by
+    the caller to tell a new line from a repeated one.
+    """
+    try:
+        lines = _read_tail(path, tail_bytes)
+    except OSError:
+        return None
+    build = window = None          # seen since the last boot id line (they precede it)
+    boot = boot_build = boot_window = None
+    status = None
+    gen = 0
+    for line in lines:
+        m = LINE_RE.match(line)
+        if not m:
+            continue
+        source, msg = m.group(5), m.group(6)
+        if source == "kernel":
+            b = BUILD_RE.match(msg)
+            if b:
+                build = b.group(1)
+                continue
+            w = WINDOW_RE.match(msg)
+            if w:
+                window = tuple(int(x) for x in w.groups())
+                continue
+            b = BOOT_RE.match(msg)
+            if b:
+                boot, boot_build, boot_window = b.group(1), build, window
+                build = window = None
+                status, gen = None, 0
+            continue
+        if source != "safety" or boot is None:
+            continue
+        st_m = STAMP_RE.match(msg)
+        if not st_m:
+            continue
+        board_s, msg = float(st_m.group(1)), st_m.group(2)
+        g = TOL_GEN_RE.match(msg)
+        if g:
+            gen = int(g.group(1))
+            continue
+        s = STATUS_RE.match(msg)
+        if s:
+            status = (board_s, s.groups())
+    if status is None:
+        return None
+    board_s, (reason, pos, yaw, pitch, ext, ssi_bad, ext_rej, _cyc, _gap, tol) = status
+    trusted = pos != "untrusted"
+    ext_valid = ext is None
+    r = dict(version="serial", source="serial", state="tripped" if reason else "running",
+             reason=reason or "none", ssi_trusted=trusted, ext_valid=ext_valid,
+             ext_invalid=ext, uptime_ms=int(round(board_s * 1000)), board_s=board_s,
+             ssi_position=int(pos) if trusted else 0,
+             yaw=float(yaw) if ext_valid else 0.0, pitch=float(pitch) if ext_valid else 0.0,
+             ssi_invalid=int(ssi_bad), ext_rejected=int(ext_rej), build=boot_build or "?",
+             cross_evaluated=False, distance=None, tolerance=float(tol),
+             tolerance_urad=int(round(float(tol) * 1e6)), generation=gen,
+             boot_id=int(boot, 16), set_not_applied=0, limits=None, tol_bounds=None)
+    if boot_window:
+        lmin, lmax, tmin, tmax = boot_window
+        r["limits"] = dict(min=lmin, max=lmax)
+        r["tol_bounds"] = dict(min=tmin / 1e6, max=tmax / 1e6)
+    return r
+
+
 def read_events(board_boot_id, board_uptime_ms=None, path=DEFAULT_LOG, now=None,
                 max_events=MAX_EVENTS, tail_bytes=TAIL_BYTES, stale_s=STALE_S):
     """Events of the board's current boot, newest first.

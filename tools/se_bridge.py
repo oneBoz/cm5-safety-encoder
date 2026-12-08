@@ -3,6 +3,12 @@
 
   tools/se_bridge.py [--port 8765] [--board-host 192.168.2.49] [--board-port 5002]
                      [--key secrets/tol_key.bin] [--log ../run/serial.log]
+  tools/se_bridge.py --serial-only [--log ../run/serial.log]
+
+Serial-only mode reads everything from the serial console log that
+tools/host/serialmon.py writes: no Ethernet, no UDP and no key. Status then
+comes from the board's once-a-second STATUS line, so it updates at 1 Hz, has
+no cross-check distance, and tolerance changes are refused (HTTP 409).
 
 Serves the operator console on http://127.0.0.1:PORT/ and relays to the board:
   GET  /api/status            status v3 as JSON (v2 if the firmware has no v3:
@@ -21,6 +27,7 @@ The board still decides everything: loosening while running is refused there.
 import argparse
 import hmac
 import json
+import os
 import secrets
 import sys
 import threading
@@ -36,11 +43,15 @@ PAGE = Path(__file__).resolve().parent / "se_bridge_page.html"
 MAX_BODY = 1024
 V3_RETRY_S = 10.0          # after falling back to v2, try v3 again this often
 EVENTS_CACHE_S = 0.5       # read the log at most twice per second
+SERIAL_STALE_S = 2.5       # serial-only: no new STATUS line (1 Hz) for this long = no reply
 
 
 class Bridge:
-    def __init__(self, port, board_host, board_port, key, token=None, log_path=None):
+    def __init__(self, port, board_host, board_port, key, token=None, log_path=None,
+                 serial_only=False):
         self.port = port
+        self.serial_only = serial_only
+        self.serial_seen = None        # (STATUS key, monotonic time it first appeared)
         self.log_path = Path(log_path) if log_path else se_events.DEFAULT_LOG
         self.v3 = True                 # False after the board ignored a v3 request
         self.v3_retry_at = 0.0
@@ -49,15 +60,40 @@ class Bridge:
         self.token = token or secrets.token_hex(16)
         self.host_header = f"127.0.0.1:{port}"
         self.origin = f"http://127.0.0.1:{port}"
-        self.client = sp.Client(board_host, board_port, timeout=0.2, key=key)
-        self.board = f"{board_host}:{board_port}"
+        self.client = None if serial_only else sp.Client(board_host, board_port, timeout=0.2, key=key)
+        self.board = "serial log" if serial_only else f"{board_host}:{board_port}"
         self.lock = threading.Lock()       # one UDP exchange at a time
 
     def url(self):
         return f"http://127.0.0.1:{self.port}/#{self.token}"
 
+    def serial_status(self):
+        """Serial-only mode: the latest STATUS line, while it is fresh.
+
+        A line counts as fresh until SERIAL_STALE_S after it first appeared, and
+        only while the log itself is being written. Raises sp.ProtocolError."""
+        try:
+            age = time.time() - os.stat(self.log_path).st_mtime
+        except OSError:
+            raise sp.ProtocolError(f"serial log {self.log_path} missing (is serialmon.py running?)") from None
+        s = se_events.read_serial_status(self.log_path)
+        if s is None:
+            raise sp.ProtocolError("no STATUS line in the serial log yet")
+        now = time.monotonic()
+        key = (s["boot_id"], s["board_s"])
+        if self.serial_seen is None or self.serial_seen[0] != key:
+            self.serial_seen = (key, now if age <= SERIAL_STALE_S else now - SERIAL_STALE_S - 1)
+        if age > SERIAL_STALE_S or now - self.serial_seen[1] > SERIAL_STALE_S:
+            raise sp.ProtocolError("no new STATUS line in the serial log")
+        s["ok"] = True
+        s["board"] = self.board
+        self.last_status = (self.serial_seen[1], s)    # when this line appeared
+        return s
+
     def status(self):
         """A fresh status (v3, else v2); raises sp.ProtocolError. Never repeats an old one."""
+        if self.serial_only:
+            return self.serial_status()
         with self.lock:
             now = time.monotonic()
             if not self.v3 and now >= self.v3_retry_at:
@@ -83,13 +119,14 @@ class Bridge:
         at, cached = self.events_cache
         if cached is not None and now - at < EVENTS_CACHE_S:
             return cached
-        if self.last_status is None or now - self.last_status[0] > 2.0:
+        fresh_s = SERIAL_STALE_S if self.serial_only else 2.0
+        if self.last_status is None or now - self.last_status[0] > fresh_s:
             try:
                 self.status()
             except sp.ProtocolError:
                 pass
         boot = uptime = None
-        if self.last_status is not None and time.monotonic() - self.last_status[0] <= 2.0:
+        if self.last_status is not None and time.monotonic() - self.last_status[0] <= fresh_s:
             t, s = self.last_status
             boot = s["boot_id"]
             uptime = s["uptime_ms"] + (time.monotonic() - t) * 1000.0
@@ -174,6 +211,9 @@ def make_handler(bridge):
             if self.path != "/api/tol":
                 self.send(404, {"error": "not found"})
                 return
+            if bridge.serial_only:
+                self.send(409, {"error": "tolerance changes are not available in serial-only mode"})
+                return
             try:
                 n = int(self.headers.get("Content-Length", "0"))
                 if n <= 0 or n > MAX_BODY:
@@ -206,17 +246,25 @@ def main(argv=None):
     p.add_argument("--board-port", type=int, default=sp.DEFAULT_PORT)
     p.add_argument("--key", default=None, help="key file (default secrets/tol_key.bin)")
     p.add_argument("--log", default=None, help=f"serial console log (default {se_events.DEFAULT_LOG})")
+    p.add_argument("--serial-only", action="store_true",
+                   help="read status and events from the serial log only (no Ethernet, no key)")
     a = p.parse_args(argv)
-    try:
-        key = sp.load_key(a.key)
-    except sp.ProtocolError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-    bridge = Bridge(a.port, a.board_host, a.board_port, key, log_path=a.log)
+    key = None
+    if not a.serial_only:
+        try:
+            key = sp.load_key(a.key)
+        except sp.ProtocolError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 1
+    bridge = Bridge(a.port, a.board_host, a.board_port, key, log_path=a.log, serial_only=a.serial_only)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(bridge))
     print(f"se_bridge: open {bridge.url()}", flush=True)
-    print(f"se_bridge: board {a.board_host}:{a.board_port}, events from {bridge.log_path}; Ctrl-C to stop",
-          flush=True)
+    if a.serial_only:
+        print(f"se_bridge: SERIAL-ONLY: status and events from {bridge.log_path} (1 Hz); Ctrl-C to stop",
+              flush=True)
+    else:
+        print(f"se_bridge: board {a.board_host}:{a.board_port}, events from {bridge.log_path}; Ctrl-C to stop",
+              flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

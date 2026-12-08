@@ -311,3 +311,110 @@ class V2FallbackTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SERIAL_HEAD = """\
+00:00:00.13 kernel: safety-encoder SE-0.1.0, built Dec  7 2026 15:49:36
+00:00:00.13 kernel: window [10000, 200000] counts, cross tolerance 100000 urad (runtime bounds [10000, 500000]), single NIC: no
+00:00:01.11 kernel: boot id 5E941466 (4 hardware random words, 9 samples)
+00:00:01.14 safety: [    0.000000] TRIP power-up pos=untrusted
+00:00:01.20 safety: [    0.050000] TOL 0.100000 -> 0.050000 rad (gen 1) from 192.168.2.44
+00:00:01.30 safety: [    0.160000] POS above 2048 pos=2049
+"""
+
+
+def status_line(t, running=False):
+    st = "running" if running else "tripped: power-up"
+    ext = " yaw=+0.500000 pitch=+0.100000" if running else " ext=ext-disconnected"
+    return (f"00:00:{int(t) + 1:02d}.14 safety: [{t:12.6f}] STATUS {st} pos=150000{ext} "
+            f"ssi_bad=0 ext_rej=0 cyc_max=163us gap_max=1000us tol=0.050000\n")
+
+
+class SerialStatusParseTest(unittest.TestCase):
+    """add-operator-console serial-only mode: se_events.read_serial_status."""
+
+    def parse(self, text):
+        sys.path.insert(0, str(REPO / "tools"))
+        import se_events
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "serial.log")
+            with open(p, "w") as f:
+                f.write(text)
+            return se_events.read_serial_status(p)
+
+    def test_tripped_line(self):
+        s = self.parse(SERIAL_HEAD + status_line(1.0))
+        self.assertEqual((s["source"], s["state"], s["reason"]), ("serial", "tripped", "power-up"))
+        self.assertEqual((s["ssi_trusted"], s["ssi_position"], s["ext_valid"]), (True, 150000, False))
+        self.assertEqual((s["build"], s["boot_id"], s["generation"]), ("SE-0.1.0", 0x5E941466, 1))
+        self.assertEqual(s["limits"], {"min": 10000, "max": 200000})
+        self.assertEqual(s["tol_bounds"], {"min": 0.01, "max": 0.5})
+        self.assertAlmostEqual(s["tolerance"], 0.05)
+        self.assertIsNone(s["distance"])
+
+    def test_running_line_with_yaw(self):
+        s = self.parse(SERIAL_HEAD + status_line(2.0, running=True))
+        self.assertEqual((s["state"], s["reason"], s["ext_valid"]), ("running", "none", True))
+        self.assertAlmostEqual(s["yaw"], 0.5)
+
+    def test_untrusted_and_no_window_line(self):
+        head = "\n".join(l for l in SERIAL_HEAD.splitlines() if "window" not in l) + "\n"
+        line = status_line(1.0).replace("pos=150000", "pos=untrusted")
+        s = self.parse(head + line)
+        self.assertFalse(s["ssi_trusted"])
+        self.assertIsNone(s["limits"])
+
+    def test_no_status_line_or_previous_boot_only(self):
+        self.assertIsNone(self.parse(SERIAL_HEAD))
+        newer = "00:00:01.11 kernel: boot id 0000ABCD (4 hardware random words, 9 samples)\n"
+        self.assertIsNone(self.parse(SERIAL_HEAD + status_line(1.0) + newer))
+
+
+class SerialOnlyBridgeTest(unittest.TestCase):
+    """se_bridge.py --serial-only: status and events from the log, no UDP, no key."""
+
+    def test_serial_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "serial.log")
+            with open(log, "w") as f:
+                f.write(SERIAL_HEAD + status_line(1.0))
+            http_port = 18771
+            br = subprocess.Popen([sys.executable, str(BRIDGE), "--serial-only", "--port", str(http_port),
+                                   "--log", log, "--key", os.path.join(d, "no-such-key")],
+                                  stdout=subprocess.PIPE, text=True)
+            token = br.stdout.readline().split("#", 1)[1].strip()
+            self.assertIn("SERIAL-ONLY", br.stdout.readline())
+
+            def call(method, path, body=None):
+                c = http.client.HTTPConnection("127.0.0.1", http_port, timeout=5)
+                h = {"X-SE-Token": token, "Host": f"127.0.0.1:{http_port}"}
+                if body is not None:
+                    h["Origin"] = f"http://127.0.0.1:{http_port}"
+                    h["Content-Type"] = "application/json"
+                c.request(method, path, body=body, headers=h)
+                r = c.getresponse()
+                out = (r.status, json.loads(r.read()))
+                c.close()
+                return out
+
+            try:
+                time.sleep(0.3)
+                code, s = call("GET", "/api/status")
+                self.assertEqual(code, 200, s)
+                self.assertEqual((s["source"], s["board"], s["state"]), ("serial", "serial log", "tripped"))
+                code, ev = call("GET", "/api/events")
+                self.assertEqual(ev["source"], "ok", ev)
+                self.assertIn("Position above 2048", [e["title"] for e in ev["events"]])
+                code, r = call("POST", "/api/tol", json.dumps({"value": 0.05}))
+                self.assertEqual(code, 409, r)
+                for t in (2.0, 3.0):                       # new lines keep it fresh
+                    time.sleep(1.0)
+                    with open(log, "a") as f:
+                        f.write(status_line(t))
+                    self.assertEqual(call("GET", "/api/status")[0], 200)
+                time.sleep(3.0)                            # board silent: no new STATUS line
+                code, r = call("GET", "/api/status")
+                self.assertEqual(code, 502, r)
+            finally:
+                br.terminate()
+                br.wait(timeout=5)
