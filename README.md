@@ -19,8 +19,10 @@ formats, calibration and test results are in
 **New to the CM5?** Start with the beginner tutorial at
 [docs/tutorial/L0-the-map.md](docs/tutorial/L0-the-map.md): eight short
 lessons on the UART, U-Boot, Circle, Ethernet and the eMMC, ending with a tour
-of this safety monitor. Its illustrated overview, `docs/tutorial/index.html`,
-is for opening in a browser from your clone (GitHub shows it as source).
+of this safety monitor. In a clone, open `docs/tutorial/index.html` in a
+browser instead: the illustrated overview, with each lesson as a page
+(`L*.html`, generated from the Markdown by `tools/tutorial_html.py`). GitHub
+shows those HTML files as source.
 
 ## Layout
 

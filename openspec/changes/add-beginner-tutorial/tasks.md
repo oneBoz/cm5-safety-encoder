@@ -29,6 +29,11 @@
 - [x] 6.1 Build `docs/tutorial/index.html` (D3): system map, boot chain, lesson ladder linking every `L*.md`, the D6 safety table; no commands; light/dark and phone width; verify every link resolves (`grep -o 'href="L[^"]*"'` against the files) and by viewing it in a browser in both themes
 - [x] 6.2 Link the tutorial from `README.md` and add a "new to the board? start with the tutorial" pointer to `docs/bringup.md` and `docs/setup-mac.md`; verify the links resolve on GitHub
 
+- [x] 6.3 Generate an HTML page per lesson from its Markdown (D3a): `tools/tutorial_html.py`, overview cards linking the pages, and `tests/tools/test_tutorial_html.py`; verified by `--check`, the test (7 tests OK), balanced tags and matching code-block counts on all 8 pages, and viewing L3 and L5 in a browser
+- [x] 6.4 Redraw the eight lesson diagrams by kind (D3b): flows and hubs as plain ASCII tagged ` ```diagram ` (at most 72 columns), the L3, L6 and L7 ones as Markdown tables, and an L0 link to the overview pictures; then regenerate the pages with `python3 tools/tutorial_html.py`. Verify by checking each old diagram's facts against its replacement, and that no "You should see" block changed (`git diff` shows only diagram blocks and their lead-in text)
+- [x] 6.5 Extend `tests/tools/test_tutorial_html.py`: fail if any ` ```diagram ` line in `docs/tutorial/L*.md` is over 72 columns, and if a lesson has an untagged fence that looks like a box diagram (a line starting with `+--`). Verify by running the test, then adding an 80-column line to a diagram in a temp copy and seeing it fail
+- [x] 6.6 View L0, L6 and L7 in a browser at laptop width and at 500px; verify that no diagram scrolls sideways at laptop width and that the tables wrap at 500px
+
 ## 7. Integration
 
 - [ ] 7.1 Build `k.img` with `scripts/deploy.sh` and walk L1→L7 end to end on the board from a cold start, following only the lessons; verify every "You should see" block against the serial log, and fix any lesson that does not match

@@ -22,17 +22,16 @@ Pi. There's no Linux and no operating system: your program *is* the only
 software running. You get drivers (GPIO, UART, USB, Ethernet, timers) as
 C++ classes, and a fixed shape for every program:
 
-```
- main.cpp     creates CKernel, calls Initialize(), then Run()
- kernel.h     the CKernel class: one member per device you use
- kernel.cpp   Initialize(): bring devices up, in order
-              Run():        your program's loop
- Makefile     names your .o files and includes Circle's Rules.mk
-     |
-     |  make   (cross-compiler aarch64-none-elf-g++, settings from circle/Config.mk:
-     v          RASPPI = 5, AARCH = 64)
- kernel_2712.img     one file: your code + the Circle library, ready to run
-```
+| File | What it holds |
+|---|---|
+| `main.cpp` | creates `CKernel`, calls `Initialize()`, then `Run()` |
+| `kernel.h` | the `CKernel` class: one member per device you use |
+| `kernel.cpp` | `Initialize()`: bring devices up, in order. `Run()`: your program's loop |
+| `Makefile` | names your `.o` files and includes Circle's `Rules.mk` |
+
+`make` builds them with the cross-compiler `aarch64-none-elf-g++`, using the
+settings in `circle/Config.mk` (`RASPPI = 5`, `AARCH = 64`). The result is one
+file, **`kernel_2712.img`**: your code plus the Circle library, ready to run.
 
 "2712" is the Pi 5 / CM5 chip (BCM2712). That `.img` is what U-Boot loads.
 The project's own firmware is the same kind of file, renamed `k.img` or

@@ -21,22 +21,20 @@ In L3 you typed three U-Boot commands by hand, and nothing was checked. To
 write to the eMMC, `tools/host/flash.py` types the U-Boot commands for you,
 and checks every step:
 
-```
- Mac (flash.py)                          CM5 (U-Boot, driven over the UART)
- ---------------                         ----------------------------------
- SHA-256 of the image  (release only)
- serve ONLY this file over TFTP
- "power-cycle now"  ------------------>  countdown -> key -> U-Boot>
-                                         usb start
-                                         tftp 0x1000000 flash-<crc>.img
- compare size + CRC-32  <--------------  crc32 0x1000000 <size>
-                                         fatwrite ... safety-encoder.new
- compare CRC-32 again   <--------------  fatload + crc32  (read back)
-                                         mv safety-encoder.img  -> .prev
-                                         mv safety-encoder.new  -> .img
-                                         fatload + bootcircle   (boot it)
- wait for build ID + "TRIP power-up"  <-  the new program's log
-```
+| # | Mac (`flash.py`) | CM5 (U-Boot, driven over the UART) |
+|---|---|---|
+| 1 | SHA-256 of the image (release only) | |
+| 2 | serve ONLY this file over TFTP | |
+| 3 | "power-cycle now" → | countdown → key → `U-Boot>` |
+| 4 | | `usb start`, then `tftp 0x1000000 flash-<crc>.img` |
+| 5 | compare size + CRC-32 ← | `crc32 0x1000000 <size>` |
+| 6 | | `fatwrite ... safety-encoder.new` |
+| 7 | compare CRC-32 again ← | `fatload` + `crc32` (read back) |
+| 8 | | `mv safety-encoder.img` → `.prev`, then `mv safety-encoder.new` → `.img` |
+| 9 | | `fatload` + `bootcircle` (boot it) |
+| 10 | wait for build ID + "TRIP power-up" ← | the new program's log |
+
+An arrow shows which way the step's result travels over the UART.
 
 The eMMC's FAT partition then holds three of this project's files:
 

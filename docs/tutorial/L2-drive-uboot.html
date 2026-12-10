@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Generated from L2-drive-uboot.md by tools/tutorial_html.py. Edit the Markdown, then rerun. -->
+<title>L2: Drive U-Boot (look, don&#x27;t touch)</title>
+<style>
+:root{color-scheme:light dark;
+--bg:#eef0f2;--panel:#fff;--ink:#121417;--mute:#5a606a;--line:#cbd0d6;
+--link:#1f6fd1;--code-bg:#f3f4f6;--chip:#e6e9ed;--safe:#b3261e}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--link:#6aaaff;--code-bg:#15171a;--chip:#2a2e34;--safe:#ff8a80}}
+:root[data-theme=dark]{
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--link:#6aaaff;--code-bg:#15171a;--chip:#2a2e34;--safe:#ff8a80}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.wrap{max-width:820px;margin:0 auto;padding:clamp(20px,4vw,40px) max(16px,4vw) 48px}
+nav.lessons{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:14px;color:var(--mute);margin-bottom:20px}
+nav.lessons a{color:var(--link);text-decoration:none}
+nav.lessons a:hover{text-decoration:underline}
+nav.lessons .here{font:600 12px ui-monospace,Menlo,monospace;padding:2px 8px;border-radius:6px;background:var(--chip);color:var(--ink)}
+nav.lessons .spacer{flex:1}
+article{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(18px,4vw,36px)}
+h1{font-size:clamp(28px,4vw,38px);line-height:1.12;letter-spacing:-.02em;margin:0 0 6px;font-weight:650}
+h2{font-size:21px;margin:34px 0 10px;padding-top:14px;border-top:1px solid var(--line);font-weight:650;letter-spacing:-.01em}
+h3{font-size:17px;margin:24px 0 8px;font-weight:650}
+p{margin:0 0 12px}
+a{color:var(--link)}
+ul,ol{margin:0 0 12px;padding-left:24px}
+li{margin:4px 0}
+li>ul,li>ol{margin:6px 0}
+li>p{margin:6px 0}
+code{font:13.5px ui-monospace,Menlo,monospace;background:var(--code-bg);border-radius:5px;padding:1px 5px}
+pre{background:var(--code-bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-x:auto;margin:8px 0 14px;line-height:1.45}
+pre code{background:none;padding:0;font-size:13px;white-space:pre;tab-size:4}
+.scroll{overflow-x:auto;margin:8px 0 14px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:550}
+blockquote{margin:10px 0 14px;padding:10px 16px;border-left:4px solid var(--safe);background:var(--code-bg);border-radius:8px}
+blockquote p:last-child{margin:0}
+details{margin:10px 0;padding:10px 14px;border:1px solid var(--line);border-radius:10px}
+summary{cursor:pointer;font-weight:600}
+footer{margin-top:20px;color:var(--mute);font-size:13px}
+@media(max-width:560px){table{font-size:14px}th,td{padding:6px 8px}}
+</style>
+</head><body>
+<div class="wrap">
+<nav class="lessons" aria-label="Lessons"><a href="index.html">Overview</a><span class="here">L2</span><span class="spacer"></span><a href="L1-hear-the-board.html">← L1</a><a href="L3-first-circle-app.html">L3 →</a></nav>
+<article>
+<h1>L2: Drive U-Boot (look, don't touch)</h1>
+<h2 id="goal">Goal</h2>
+<p>Stop U-Boot's countdown, reach the <code>U-Boot&gt;</code> prompt, and read how the board is set to boot, <strong>without changing anything</strong>.</p>
+<h2 id="you-need">You need</h2>
+<ul><li>L1 working, with <code>serialmon.py</code> running in a terminal you can type into.</li></ul>
+<h2 id="concept">Concept</h2>
+<p><strong>U-Boot</strong> is a small program that the Pi bootloader starts. Its job is to load <em>your</em> program into memory and jump to it. It has a command line, and a set of named <strong>settings</strong> (the <em>environment</em>, stored in <code>uboot.env</code> on the eMMC's FAT partition).</p>
+<p>Every boot, U-Boot does the same three things:</p>
+<pre><code class="lang-diagram">load settings (uboot.env)
+  v
+run "preboot"      extra start-up steps (here: maybe USB, a web loader)
+  v
+count down "bootdelay" (3 s) -- any key --&gt; U-Boot&gt; prompt (you, now)
+  v  (no key)
+run "bootcmd"      what the board boots by itself</code></pre>
+<p><strong>This board is shared with other projects.</strong> Its settings decide what boots for everyone. In this lesson you only <em>read</em>, so never type <code>setenv</code>, <code>saveenv</code>, <code>env default</code> or <code>reset</code>. (<code>reset</code> doesn't even work here: it hangs this board until a power-cycle.)</p>
+<h2 id="do-it">Do it</h2>
+<ol><li>With <code>serialmon.py</code> in the foreground, power-cycle the CM5. When <code>Hit any key to stop autoboot</code> appears, press <strong>Enter</strong>. You have 3 seconds.</li><li>At <code>U-Boot&gt;</code>, type each of these, one at a time:
+<pre><code>version
+printenv bootcmd bootdelay preboot
+printenv ipaddr serverip ethact
+fatls mmc 0:1 /
+help</code></pre></li><li>Read all the settings with <code>printenv</code> (about 85 lines). This board's settings are also recorded in the repo, in <a href="../board/uboot-env-after.txt">docs/board/uboot-env-after.txt</a>.</li><li>Power-cycle to leave. The board then boots normally.</li></ol>
+<h3 id="the-settings-that-matter-by-group">The settings that matter, by group</h3>
+<div class="scroll"><table><thead><tr><th>Group</th><th>Settings</th><th>Meaning on this board</th></tr></thead><tbody><tr><td>What boots</td><td><code>bootcmd</code>, <code>bootdelay=3</code></td><td><code>if fatload mmc 0:1 0x80000 safety-encoder.img; then bootcircle 0x80000; fi</code>: load our image from the eMMC and start it</td></tr><tr><td>Circle helpers</td><td><code>circle_addr=0x80000</code>, <code>circle_tftp</code>, <code>circle_boot_tftp</code>, <code>circle_load</code></td><td>ready-made ways to load a Circle image over TFTP or from the eMMC</td></tr><tr><td>Start-up</td><td><code>preboot</code> → <code>circle_preboot</code> → <code>circle_netpreboot</code> → <code>web_preboot</code></td><td>with <code>web_enable=0</code> (now) these do nothing, so <strong>USB is not started</strong></td></tr><tr><td>Network</td><td><code>ipaddr=192.168.2.48</code>, <code>serverip=192.168.2.44</code>, <code>ethact=eth1</code>, <code>net_usb</code></td><td>U-Boot's own address, the Mac's address, and the USB adapter as the active port</td></tr><tr><td>Board</td><td><code>fdtfile</code>, <code>board_name</code>, <code>serial#</code></td><td>facts about this CM5. Don't change them</td></tr></tbody></table></div>
+<p>A few words in those settings:</p>
+<ul><li><code>mmc 0:1</code> means device 0 (the eMMC), partition 1 (the FAT "bootfs").</li><li><code>0x80000</code> is the memory address a Circle program must be loaded at.</li><li><code>bootcircle</code> is a command added to this board's U-Boot to start a Circle program correctly.</li></ul>
+<h2 id="you-should-see">You should see</h2>
+<p>Recorded on this board (<code>version</code> on 2026-11-25; <code>printenv</code> lines as on 2026-12-07):</p>
+<pre><code>U-Boot&gt; version
+U-Boot 2026.07-g29ac9eb0e3a9-dirty (Sep 03 2026 - 16:19:24 +0800)
+
+aarch64-linux-gnu-gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+GNU ld (GNU Binutils for Ubuntu) 2.38
+U-Boot&gt; printenv bootcmd bootdelay preboot
+bootcmd=if fatload mmc 0:1 0x80000 safety-encoder.img; then bootcircle 0x80000; fi
+bootdelay=3
+preboot=run circle_preboot
+U-Boot&gt; printenv ipaddr serverip ethact
+ipaddr=192.168.2.48
+serverip=192.168.2.44
+ethact=eth1
+U-Boot&gt; fatls mmc 0:1 /
+            overlays/
+    32539   bcm2710-rpi-2-b.dtb
+     ...
+   898336   u-boot.bin
+     ...
+    79686   bcm2712-rpi-cm5-cm5io.dtb
+     ...
+      784   config.txt
+    16384   uboot.env
+     ...
+  1153016   kernel_2712.img
+     ...
+   737056   k.img
+            doom/
+   359160   safety-encoder.img
+   359112   safety-encoder.prev
+
+63 file(s), 3 dir(s)</code></pre>
+<p>The <code>fatls</code> listing contains other projects' files (<code>k.img</code>, <code>doom/</code>, <code>kernel_2712.img</code> and more). They're not yours: never delete or overwrite them. This project only ever touches <code>safety-encoder.*</code> files.</p>
+<h2 id="if-not">If not</h2>
+<ul><li><strong>The countdown ends before you press a key</strong> -&gt; the terminal didn't have focus, or you typed into <code>tail -f</code> instead of <code>serialmon.py</code> -&gt; power-cycle and try again.</li><li><strong><code>bootcmd=run circle_boot_tftp</code></strong> instead of the line above -&gt; the board's eMMC autoboot switch has been reverted (L6) -&gt; nothing is wrong. It boots over the network instead, which only changes L6.</li><li><strong>You typed <code>reset</code></strong> -&gt; the board hangs -&gt; power-cycle it.</li></ul>
+<h2 id="safety-note">Safety note</h2>
+<p>Treat the boot settings as <strong>configuration under version control</strong>. This repo keeps a copy of them before and after every change, in <a href="../board/">docs/board/</a>, so any change can be checked (<code>emmc_switch.py --check</code>) and undone. A safety device whose boot path changes without a record is not one you can trust. That's why this lesson is read-only.</p>
+<h2 id="check-yourself">Check yourself</h2>
+<ol><li>What would the board do at power-on if <code>bootdelay</code> were <code>0</code> and the eMMC had no <code>safety-encoder.img</code>?</li><li>Why does <code>tftp</code> fail at the prompt on this board until you type <code>usb start</code> (L3)?</li></ol>
+<details><summary>Answers</summary>
+<ol><li>It would skip the countdown and run <code>bootcmd</code>. The <code>fatload</code> fails, so the <code>if</code> skips <code>bootcircle</code>, and U-Boot stops at its prompt.</li><li>TFTP uses the USB Ethernet adapter (<code>ethact=eth1</code>). USB is only started in <code>preboot</code> while <code>web_enable=1</code>, and it's <code>0</code>, so the adapter doesn't exist yet.</li></ol>
+</details>
+</article>
+<nav class="lessons" aria-label="Lessons"><a href="index.html">Overview</a><span class="here">L2</span><span class="spacer"></span><a href="L1-hear-the-board.html">← L1</a><a href="L3-first-circle-app.html">L3 →</a></nav>
+<footer>Generated from <code>L2-drive-uboot.md</code>. Commands and outputs are kept in the Markdown; this page is rebuilt from it.</footer>
+</div>
+</body></html>

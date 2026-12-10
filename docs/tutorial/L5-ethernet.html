@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Generated from L5-ethernet.md by tools/tutorial_html.py. Edit the Markdown, then rerun. -->
+<title>L5: Ethernet, in U-Boot and in Circle</title>
+<style>
+:root{color-scheme:light dark;
+--bg:#eef0f2;--panel:#fff;--ink:#121417;--mute:#5a606a;--line:#cbd0d6;
+--link:#1f6fd1;--code-bg:#f3f4f6;--chip:#e6e9ed;--safe:#b3261e}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--link:#6aaaff;--code-bg:#15171a;--chip:#2a2e34;--safe:#ff8a80}}
+:root[data-theme=dark]{
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--link:#6aaaff;--code-bg:#15171a;--chip:#2a2e34;--safe:#ff8a80}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.wrap{max-width:820px;margin:0 auto;padding:clamp(20px,4vw,40px) max(16px,4vw) 48px}
+nav.lessons{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:14px;color:var(--mute);margin-bottom:20px}
+nav.lessons a{color:var(--link);text-decoration:none}
+nav.lessons a:hover{text-decoration:underline}
+nav.lessons .here{font:600 12px ui-monospace,Menlo,monospace;padding:2px 8px;border-radius:6px;background:var(--chip);color:var(--ink)}
+nav.lessons .spacer{flex:1}
+article{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(18px,4vw,36px)}
+h1{font-size:clamp(28px,4vw,38px);line-height:1.12;letter-spacing:-.02em;margin:0 0 6px;font-weight:650}
+h2{font-size:21px;margin:34px 0 10px;padding-top:14px;border-top:1px solid var(--line);font-weight:650;letter-spacing:-.01em}
+h3{font-size:17px;margin:24px 0 8px;font-weight:650}
+p{margin:0 0 12px}
+a{color:var(--link)}
+ul,ol{margin:0 0 12px;padding-left:24px}
+li{margin:4px 0}
+li>ul,li>ol{margin:6px 0}
+li>p{margin:6px 0}
+code{font:13.5px ui-monospace,Menlo,monospace;background:var(--code-bg);border-radius:5px;padding:1px 5px}
+pre{background:var(--code-bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-x:auto;margin:8px 0 14px;line-height:1.45}
+pre code{background:none;padding:0;font-size:13px;white-space:pre;tab-size:4}
+.scroll{overflow-x:auto;margin:8px 0 14px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:550}
+blockquote{margin:10px 0 14px;padding:10px 16px;border-left:4px solid var(--safe);background:var(--code-bg);border-radius:8px}
+blockquote p:last-child{margin:0}
+details{margin:10px 0;padding:10px 14px;border:1px solid var(--line);border-radius:10px}
+summary{cursor:pointer;font-weight:600}
+footer{margin-top:20px;color:var(--mute);font-size:13px}
+@media(max-width:560px){table{font-size:14px}th,td{padding:6px 8px}}
+</style>
+</head><body>
+<div class="wrap">
+<nav class="lessons" aria-label="Lessons"><a href="index.html">Overview</a><span class="here">L5</span><span class="spacer"></span><a href="L4-uart.html">← L4</a><a href="L6-make-it-permanent.html">L6 →</a></nav>
+<article>
+<h1>L5: Ethernet, in U-Boot and in Circle</h1>
+<h2 id="goal">Goal</h2>
+<p>Run a Circle program with <strong>two independent network stacks</strong>, one per Ethernet port, give them fixed addresses, and get an answer to <code>ping</code> from the Mac. This is the same structure the safety monitor uses.</p>
+<h2 id="you-need">You need</h2>
+<ul><li>L3: you can build a sample and boot it with <code>tftp</code> + <code>bootcircle</code>.</li><li>L4: you can read the board's log.</li></ul>
+<h2 id="concept">Concept</h2>
+<p>The CM5 has two Ethernet ports, and they have different names at each stage:</p>
+<div class="scroll"><table><thead><tr><th>Physical port</th><th>U-Boot calls it</th><th>Circle calls it</th><th>Used for</th></tr></thead><tbody><tr><td>IO board RJ45 (onboard)</td><td><code>eth0</code></td><td>net device <strong>0</strong></td><td>encoder network <code>192.168.3.x</code></td></tr><tr><td>Realtek USB adapter</td><td><code>eth1</code> (after <code>usb start</code>)</td><td>net device <strong>1</strong></td><td>Mac network <code>192.168.2.x</code></td></tr></tbody></table></div>
+<p>U-Boot's networking is tiny: enough to <code>tftp</code> a file at <code>192.168.2.48</code>, and then it's gone. Circle brings its own full TCP/IP stack (<code>CNetSubSystem</code>), and a program can create one <strong>per port</strong>. Each has its own address and sockets, and there's no routing between them:</p>
+<pre><code> Mac 192.168.2.44 ---- Realtek (net dev 1) ---- CNetSubSystem m_Net1  192.168.2.49
+                                                    (ping, UDP status, ...)
+ encoder 192.168.3.10 -- RJ45 (net dev 0) ----- CNetSubSystem m_Net0  192.168.3.49
+                                                    (encoder data only)</code></pre>
+<p>The order matters: Circle numbers ports as it finds them. The onboard port is set up <strong>before</strong> USB (<code>CNetDevice::InitializeOnBoardDevice()</code>), so it becomes device 0. Otherwise the USB adapter would be found first and the numbers would swap.</p>
+<p>The sample <code>46-dualethernet</code> was written for exactly this board, but it assumes a screen and a DHCP server, so it needs three changes here:</p>
+<ul><li><strong>It sets up an HDMI screen first, and gives up if that fails.</strong> With no display, it stops silently before it ever logs a line. Change: make the screen step non-fatal.</li><li><strong>It logs to the screen</strong>, through a serial port that isn't the debug UART. Change: log to device 10, the Debug Probe's UART, as in L4.</li><li><strong>It asks for addresses by DHCP</strong>, and the Mac-to-board cable has no DHCP server, so it would wait forever. Change: give both stacks fixed addresses.</li></ul>
+<h2 id="do-it">Do it</h2>
+<ol><li>Copy the sample next to the others, so its <code>Makefile</code> still finds Circle:
+<pre><code class="lang-sh">cd ../circle/sample
+cp -R 46-dualethernet my-dualethernet
+cd my-dualethernet</code></pre></li><li><p>Edit <code>kernel.cpp</code>. First, the addresses, at the top:</p>
+<pre><code class="lang-cpp">static const char FromKernel[] = "kernel";
+
+// Fixed addresses, because the Mac-to-board cable has no DHCP server.
+static const u8 IP0[]  = {192, 168, 3, 49};   // onboard eth0 (encoder network)
+static const u8 IP1[]  = {192, 168, 2, 49};   // USB adapter (Mac network)
+static const u8 Mask[] = {255, 255, 255, 0};</code></pre>
+<p>In the constructor, add the serial line and change the two stacks:</p>
+<pre><code class="lang-cpp">	m_Serial (0, FALSE, 10),	// debug UART (Debug Probe), polled
+	m_Timer (&amp;m_Interrupt),
+	...
+	m_Net0 (IP0, Mask, 0, 0, "eth0", NetDeviceTypeEthernet, 0),
+	m_Net1 (IP1, Mask, 0, 0, "eth1", NetDeviceTypeEthernet, 1)</code></pre>
+<p>In <code>Initialize()</code>, replace the screen block <code>if (bOK) { bOK = m_Screen.Initialize (); }</code> with:</p>
+<pre><code class="lang-cpp">	m_Screen.Initialize ();		// no display on the bench; a failure here must not stop us</code></pre>
+<p>and, further down, the <code>if (pTarget == 0) { ... }</code> block with:</p>
+<pre><code class="lang-cpp">		pTarget = &amp;m_Serial;	// always log to the debug UART</code></pre></li><li>Build, serve and boot it as in L3:
+<pre><code class="lang-sh">make
+# in the repo, in its own terminal:
+tools/.venv/bin/python tools/host/tftpd.py --root ../circle/sample/my-dualethernet</code></pre>
+<pre><code>U-Boot&gt; usb start
+U-Boot&gt; tftp 0x80000 kernel_2712.img
+U-Boot&gt; bootcircle 0x80000</code></pre></li><li>From the Mac:
+<pre><code class="lang-sh">ping -c 3 192.168.2.49</code></pre></li><li>Unplug the cable at the adapter for a few seconds, then plug it back in, and watch the log and <code>ping</code>.</li></ol>
+<h2 id="you-should-see">You should see</h2>
+<p>Recorded on this board on 2026-12-07:</p>
+<pre><code>Starting kernel ...
+
+Host not halted after 16000 microseconds.
+logger: Circle 51 started on Compute Module 5 4GB (AArch64)
+...
+00:00:00.98 ucdceth: MAC address is 00:E0:4C:68:02:95
+00:00:00.98 xhciroot: Port 3: Device configured
+00:00:00.99 kernel: Compile time: Dec  7 2026 16:36:41
+00:00:00.99 kernel: 2 net device(s) available
+00:00:01.00 kernel: eth0: MAC unknown, IP not assigned
+00:00:01.00 kernel: eth1: MAC unknown, IP not assigned
+00:00:01.01 macb: Link is down
+00:00:06.01 kernel: eth0: MAC 2C:CF:67:DF:7F:72, IP not assigned
+00:00:06.01 kernel: eth1: MAC 00:E0:4C:68:02:95, IP 192.168.2.49</code></pre>
+<p>Every 5 seconds, both stacks report again. The MAC addresses match U-Boot's <code>ethaddr</code>/<code>eth1addr</code> settings. <code>eth0</code> says <code>IP not assigned</code> because nothing is plugged into the RJ45 (<code>macb: Link is down</code>): a stack only takes its address once its link is up. Plug the RJ45 into a switch or a second Mac adapter, and it shows <code>192.168.3.49</code>.</p>
+<p>On the Mac:</p>
+<pre><code>64 bytes from 192.168.2.49: icmp_seq=0 ttl=64 time=0.955 ms
+64 bytes from 192.168.2.49: icmp_seq=1 ttl=64 time=0.614 ms
+64 bytes from 192.168.2.49: icmp_seq=2 ttl=64 time=0.577 ms</code></pre>
+<p>With the cable out for about 5 seconds, <code>ping</code> showed <code>Request timeout</code> for 15 seconds (the link and the Mac's address cache take a while to recover), then answered again. Meanwhile the board kept reporting <code>eth1: ... IP 192.168.2.49</code>: the stack never lost its configuration.</p>
+<h2 id="if-not">If not</h2>
+<ul><li><strong>Nothing in the log after <code>Starting kernel ...</code>, and no ping</strong> -&gt; the screen step is still fatal (with no display, the sample stops at once), or the logger still targets the screen or another serial port -&gt; check every edit in step 2.</li><li><strong><code>IP not assigned</code> on the port whose cable <em>is</em> plugged in</strong> -&gt; the stack is still waiting for DHCP -&gt; check that <code>m_Net0</code>/<code>m_Net1</code> take <code>IP0</code>/<code>IP1</code>. (On a port with no cable, <code>IP not assigned</code> is normal.)</li><li><strong><code>ping</code>: <code>Host is down</code> / no reply, though the log shows the IP</strong> -&gt; the cable is in the RJ45 (net device 0, <code>192.168.3.49</code>), not the adapter -&gt; move it.</li><li><strong>Device numbers swapped</strong> (the adapter's MAC on <code>eth0</code>) -&gt; the onboard port wasn't set up before USB -&gt; keep <code>InitializeOnBoardDevice()</code> before <code>m_USBHCI.Initialize()</code>.</li><li><strong><code>make</code> fails with a <code>Rules.mk</code> error</strong> -&gt; the copy isn't inside <code>circle/sample/</code> -&gt; copy it there. An absolute <code>CIRCLEHOME</code> path breaks on folder names with spaces.</li></ul>
+<h2 id="safety-note">Safety note</h2>
+<p>The monitor uses the same layout. Encoder data comes in on <strong>its own network</strong> (the RJ45), and the operator's Mac only sees status on the other one. A busy or faulty frontend network can't delay or forge encoder data. Addresses are <strong>fixed</strong> in <code>core/config.h</code>: there's no DHCP server to fail, time out, or hand out a surprise address.</p>
+<h2 id="check-yourself">Check yourself</h2>
+<ol><li>In U-Boot the adapter is <code>eth1</code>. Why is it net device 1 in Circle too?</li><li>What happens to stack 1's sockets when cable 0 is unplugged?</li></ol>
+<details><summary>Answers</summary>
+<ol><li>Because the program sets up the onboard port first, so it becomes device
+<ol start="0"><li>The two numbers agree only because of that order; nothing links U-Boot's names to Circle's.</li></ol></li><li>Nothing. The stacks are independent: separate addresses, sockets and links.</li></ol>
+</details>
+</article>
+<nav class="lessons" aria-label="Lessons"><a href="index.html">Overview</a><span class="here">L5</span><span class="spacer"></span><a href="L4-uart.html">← L4</a><a href="L6-make-it-permanent.html">L6 →</a></nav>
+<footer>Generated from <code>L5-ethernet.md</code>. Commands and outputs are kept in the Markdown; this page is rebuilt from it.</footer>
+</div>
+</body></html>

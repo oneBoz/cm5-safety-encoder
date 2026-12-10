@@ -43,15 +43,14 @@ bool CKernel::Initialize() {
 On the Mac, exactly one program may hold the port. `serialmon.py` is that
 program, and it shares the port in both directions:
 
-```
-                 +-------------------- serialmon.py ---------------------+
-  CM5 UART <---> | Debug Probe  --->  ../run/serial.log  (every line,     |
-                 |                     appended; tail -f, scripts, the    |
-                 |                     operator console read this)        |
-                 |              <---  your typing in its window           |
-                 |              <---  ../run/serial.in  (a named pipe:    |
-                 |                     echo 'ack' > ../run/serial.in)     |
-                 +--------------------------------------------------------+
+```diagram
+CM5 UART <--> Debug Probe <--> serialmon.py (sole owner of the port)
+
+out:  serialmon.py --> ../run/serial.log   (every line, appended)
+        read by tail -f, scripts, the operator console
+in:   serialmon.py <-- your typing in its window
+      serialmon.py <-- ../run/serial.in    (a named pipe), e.g.
+        echo 'ack' > ../run/serial.in
 ```
 
 ## Do it

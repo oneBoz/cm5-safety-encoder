@@ -55,7 +55,7 @@ a{color:var(--eth)}
   <p class="lede">Eight short lessons take you from <b>a board on the desk</b> to <b>understanding how this safety monitor boots, talks and fails safe</b>. Each lesson adds one piece, and you see it working before moving on. The steps and the expected output for each one are in the lessons; this page is the map.</p>
   <p class="warn"><b>An educational demonstrator, not a certified safety device.</b> It follows real safety practice (a defined safe state, fail-safe output, latched trips, a watchdog), but must not protect people or machines.</p>
 
-  <h2>What talks to what</h2>
+  <h2 id="map">What talks to what</h2>
   <div class="sheet"><div class="scroll">
   <svg viewBox="0 0 960 330" role="img" aria-label="The Mac connects to the CM5 by the Debug Probe on the debug UART and by Ethernet through the Realtek USB adapter; the CM5's onboard Ethernet goes to the encoder network; its 40-pin header goes to the SSI encoder and the relay.">
     <rect class="box" x="20" y="40" width="250" height="250" rx="12"/>
@@ -92,7 +92,7 @@ a{color:var(--eth)}
   <div class="key"><span><i style="background:var(--uart)"></i>UART: text both ways (L1, L4)</span><span><i style="background:var(--eth)"></i>Ethernet (L3, L5)</span><span><i style="background:var(--code)"></i>encoder and relay wiring (L7)</span></div>
   </div>
 
-  <h2>From power-on to your program</h2>
+  <h2 id="boot">From power-on to your program</h2>
   <div class="sheet"><div class="scroll">
   <svg viewBox="0 0 960 200" role="img" aria-label="Boot chain: Pi bootloader reads config.txt and starts U-Boot; U-Boot counts down, then loads an image from the eMMC or over TFTP and starts it with bootcircle; the Circle program runs.">
     <g>
@@ -126,14 +126,14 @@ a{color:var(--eth)}
 
   <h2>The lessons</h2>
   <ol class="ladder">
-    <li><a href="L0-the-map.md"><span class="n">L0</span><span class="t">The map</span><span class="d">The hardware, the cables, the boot chain. What you need before you start.</span></a></li>
-    <li><a href="L1-hear-the-board.md"><span class="n">L1</span><span class="t"><span class="tag" style="background:var(--uart)"></span>Hear the board</span><span class="d">The Debug Probe and the UART: watch U-Boot speak, with no code.</span></a></li>
-    <li><a href="L2-drive-uboot.md"><span class="n">L2</span><span class="t">Drive U-Boot</span><span class="d">Stop the countdown and read the board's settings, without changing them.</span></a></li>
-    <li><a href="L3-first-circle-app.md"><span class="n">L3</span><span class="t"><span class="tag" style="background:var(--code)"></span>First Circle program</span><span class="d">Build a sample, send it over Ethernet, and watch the ACT LED flash.</span></a></li>
-    <li><a href="L4-uart.md"><span class="n">L4</span><span class="t"><span class="tag" style="background:var(--uart)"></span>The UART, both ways</span><span class="d">The monitor's log on the Mac, and the one command it accepts: <code>ack</code>.</span></a></li>
-    <li><a href="L5-ethernet.md"><span class="n">L5</span><span class="t"><span class="tag" style="background:var(--eth)"></span>Ethernet</span><span class="d">Two network stacks, two ports, fixed addresses, and a ping that answers.</span></a></li>
-    <li><a href="L6-make-it-permanent.md"><span class="n">L6</span><span class="t"><span class="tag" style="background:var(--emmc)"></span>Make it permanent</span><span class="d">Flash the eMMC safely: checked, a copy of the old image kept, one command back.</span></a></li>
-    <li><a href="L7-the-safety-device.md"><span class="n">L7</span><span class="t"><span class="tag" style="background:var(--safe)"></span>The safety device</span><span class="d">Two cores, the 1 ms cycle, and why it starts tripped and refuses <code>ack</code>.</span></a></li>
+    <li><a href="L0-the-map.html"><span class="n">L0</span><span class="t">The map</span><span class="d">The hardware, the cables, the boot chain. What you need before you start.</span></a></li>
+    <li><a href="L1-hear-the-board.html"><span class="n">L1</span><span class="t"><span class="tag" style="background:var(--uart)"></span>Hear the board</span><span class="d">The Debug Probe and the UART: watch U-Boot speak, with no code.</span></a></li>
+    <li><a href="L2-drive-uboot.html"><span class="n">L2</span><span class="t">Drive U-Boot</span><span class="d">Stop the countdown and read the board's settings, without changing them.</span></a></li>
+    <li><a href="L3-first-circle-app.html"><span class="n">L3</span><span class="t"><span class="tag" style="background:var(--code)"></span>First Circle program</span><span class="d">Build a sample, send it over Ethernet, and watch the ACT LED flash.</span></a></li>
+    <li><a href="L4-uart.html"><span class="n">L4</span><span class="t"><span class="tag" style="background:var(--uart)"></span>The UART, both ways</span><span class="d">The monitor's log on the Mac, and the one command it accepts: <code>ack</code>.</span></a></li>
+    <li><a href="L5-ethernet.html"><span class="n">L5</span><span class="t"><span class="tag" style="background:var(--eth)"></span>Ethernet</span><span class="d">Two network stacks, two ports, fixed addresses, and a ping that answers.</span></a></li>
+    <li><a href="L6-make-it-permanent.html"><span class="n">L6</span><span class="t"><span class="tag" style="background:var(--emmc)"></span>Make it permanent</span><span class="d">Flash the eMMC safely: checked, a copy of the old image kept, one command back.</span></a></li>
+    <li><a href="L7-the-safety-device.html"><span class="n">L7</span><span class="t"><span class="tag" style="background:var(--safe)"></span>The safety device</span><span class="d">Two cores, the 1 ms cycle, and why it starts tripped and refuses <code>ack</code>.</span></a></li>
   </ol>
 
   <h2>The safety idea in each lesson</h2>
@@ -149,6 +149,6 @@ a{color:var(--eth)}
     </tbody>
   </table></div>
 
-  <footer>Lessons: <code>docs/tutorial/L0–L7</code>. More reference: <a href="../bringup.md">bringup.md</a> · <a href="../setup-mac.md">setup-mac.md</a> · <a href="../wiring.html">wiring.html</a></footer>
+  <footer>Lessons: <code>docs/tutorial/L0–L7</code>, as pages (<code>.html</code>) generated from the Markdown (<code>.md</code>) by <code>tools/tutorial_html.py</code>. More reference: <a href="../bringup.md">bringup.md</a> · <a href="../setup-mac.md">setup-mac.md</a> · <a href="../wiring.html">wiring.html</a></footer>
 </div>
 </body></html>

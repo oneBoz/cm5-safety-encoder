@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Generated from L3-first-circle-app.md by tools/tutorial_html.py. Edit the Markdown, then rerun. -->
+<title>L3: Your first Circle program</title>
+<style>
+:root{color-scheme:light dark;
+--bg:#eef0f2;--panel:#fff;--ink:#121417;--mute:#5a606a;--line:#cbd0d6;
+--link:#1f6fd1;--code-bg:#f3f4f6;--chip:#e6e9ed;--safe:#b3261e}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--link:#6aaaff;--code-bg:#15171a;--chip:#2a2e34;--safe:#ff8a80}}
+:root[data-theme=dark]{
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--link:#6aaaff;--code-bg:#15171a;--chip:#2a2e34;--safe:#ff8a80}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.wrap{max-width:820px;margin:0 auto;padding:clamp(20px,4vw,40px) max(16px,4vw) 48px}
+nav.lessons{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:14px;color:var(--mute);margin-bottom:20px}
+nav.lessons a{color:var(--link);text-decoration:none}
+nav.lessons a:hover{text-decoration:underline}
+nav.lessons .here{font:600 12px ui-monospace,Menlo,monospace;padding:2px 8px;border-radius:6px;background:var(--chip);color:var(--ink)}
+nav.lessons .spacer{flex:1}
+article{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(18px,4vw,36px)}
+h1{font-size:clamp(28px,4vw,38px);line-height:1.12;letter-spacing:-.02em;margin:0 0 6px;font-weight:650}
+h2{font-size:21px;margin:34px 0 10px;padding-top:14px;border-top:1px solid var(--line);font-weight:650;letter-spacing:-.01em}
+h3{font-size:17px;margin:24px 0 8px;font-weight:650}
+p{margin:0 0 12px}
+a{color:var(--link)}
+ul,ol{margin:0 0 12px;padding-left:24px}
+li{margin:4px 0}
+li>ul,li>ol{margin:6px 0}
+li>p{margin:6px 0}
+code{font:13.5px ui-monospace,Menlo,monospace;background:var(--code-bg);border-radius:5px;padding:1px 5px}
+pre{background:var(--code-bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-x:auto;margin:8px 0 14px;line-height:1.45}
+pre code{background:none;padding:0;font-size:13px;white-space:pre;tab-size:4}
+.scroll{overflow-x:auto;margin:8px 0 14px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:550}
+blockquote{margin:10px 0 14px;padding:10px 16px;border-left:4px solid var(--safe);background:var(--code-bg);border-radius:8px}
+blockquote p:last-child{margin:0}
+details{margin:10px 0;padding:10px 14px;border:1px solid var(--line);border-radius:10px}
+summary{cursor:pointer;font-weight:600}
+footer{margin-top:20px;color:var(--mute);font-size:13px}
+@media(max-width:560px){table{font-size:14px}th,td{padding:6px 8px}}
+</style>
+</head><body>
+<div class="wrap">
+<nav class="lessons" aria-label="Lessons"><a href="index.html">Overview</a><span class="here">L3</span><span class="spacer"></span><a href="L2-drive-uboot.html">← L2</a><a href="L4-uart.html">L4 →</a></nav>
+<article>
+<h1>L3: Your first Circle program</h1>
+<h2 id="goal">Goal</h2>
+<p>Build a Circle sample on the Mac, send it to the board over Ethernet, and watch the board's green <strong>ACT LED</strong> flash 10 times, driven by code you built.</p>
+<h2 id="you-need">You need</h2>
+<ul><li>L2: you can reach <code>U-Boot&gt;</code>.</li><li>The Ethernet cable from the Mac (<code>192.168.2.44</code>) to the <strong>Realtek USB adapter</strong> in a CM5 USB port. Not the IO board's own RJ45 socket.</li><li><code>../circle</code> built once for the CM5 (<a href="../bringup.md#3-circle-multicore-build-one-time">bringup.md §3</a>).</li></ul>
+<h2 id="concept">Concept</h2>
+<p><strong>Circle</strong> is a C++ library for writing <em>bare-metal</em> programs for Raspberry Pi. There's no Linux and no operating system: your program <em>is</em> the only software running. You get drivers (GPIO, UART, USB, Ethernet, timers) as C++ classes, and a fixed shape for every program:</p>
+<div class="scroll"><table><thead><tr><th>File</th><th>What it holds</th></tr></thead><tbody><tr><td><code>main.cpp</code></td><td>creates <code>CKernel</code>, calls <code>Initialize()</code>, then <code>Run()</code></td></tr><tr><td><code>kernel.h</code></td><td>the <code>CKernel</code> class: one member per device you use</td></tr><tr><td><code>kernel.cpp</code></td><td><code>Initialize()</code>: bring devices up, in order. <code>Run()</code>: your program's loop</td></tr><tr><td><code>Makefile</code></td><td>names your <code>.o</code> files and includes Circle's <code>Rules.mk</code></td></tr></tbody></table></div>
+<p><code>make</code> builds them with the cross-compiler <code>aarch64-none-elf-g++</code>, using the settings in <code>circle/Config.mk</code> (<code>RASPPI = 5</code>, <code>AARCH = 64</code>). The result is one file, <strong><code>kernel_2712.img</code></strong>: your code plus the Circle library, ready to run.</p>
+<p>"2712" is the Pi 5 / CM5 chip (BCM2712). That <code>.img</code> is what U-Boot loads. The project's own firmware is the same kind of file, renamed <code>k.img</code> or <code>safety-encoder.img</code>.</p>
+<p>How it gets to the board, without touching the eMMC:</p>
+<pre><code> Mac: tftpd.py serves the sample's folder on UDP port 69
+          |
+          |  Ethernet: Mac en7 ---- Realtek USB adapter
+          v
+ U-Boot&gt;  usb start                               (bring the USB adapter up)
+ U-Boot&gt;  tftp 0x80000 kernel_2712.img            (download into memory)
+ U-Boot&gt;  bootcircle 0x80000                      (jump to it)</code></pre>
+<p>Nothing is written to the eMMC. A power-cycle brings back the board's normal program.</p>
+<h2 id="do-it">Do it</h2>
+<ol><li>Build the sample (<code>01-gpiosimple</code>):
+<pre><code class="lang-sh">export PATH=~/opt/arm-gnu-toolchain-15.2.rel1-darwin-arm64-aarch64-none-elf/bin:$PATH
+cd ../circle/sample/01-gpiosimple
+make
+ls -l kernel_2712.img</code></pre></li><li>Read <code>kernel.cpp</code>. The <code>Run()</code> function is the whole program: switch the ACT LED on, wait, off, wait, 10 times, then return <code>ShutdownReboot</code>. (Its audio pins drive a headphone jack the CM5 IO board doesn't have, so ignore them.)</li><li>In a new terminal, serve that folder over TFTP. Leave it running:
+<pre><code class="lang-sh">cd &lt;this repo&gt;
+tools/.venv/bin/python tools/host/tftpd.py --root ../circle/sample/01-gpiosimple</code></pre></li><li><p>In <code>serialmon.py</code>, power-cycle the board, stop the countdown (L2), then type:</p>
+<pre><code>usb start
+tftp 0x80000 kernel_2712.img
+bootcircle 0x80000</code></pre>
+<p>If <code>tftp</code> ends with <code>ARP Retry count exceeded</code>, type the <code>tftp</code> line once more (see <em>If not</em>).</p></li><li>Watch the ACT LED on the IO board.</li></ol>
+<h2 id="you-should-see">You should see</h2>
+<p>Recorded on this board on 2026-12-07 (<code>01-gpiosimple</code>, 66216 bytes):</p>
+<pre><code>U-Boot&gt; usb start
+starting USB...
+USB XHCI 1.10
+USB XHCI 1.10
+Bus usb@200000: 1 USB Device(s) found
+Bus usb@300000: 2 USB Device(s) found
+       scanning usb for storage devices... 0 Storage Device(s) found
+U-Boot&gt; tftp 0x80000 kernel_2712.img
+r8152: link up, 1 Gbps full duplex
+Using r8152_eth device
+TFTP from server 192.168.2.44; our IP address is 192.168.2.48
+Filename 'kernel_2712.img'.
+Load address: 0x80000
+Loading: *##################################################  64.7 KiB
+	 140.6 KiB/s
+done
+Bytes transferred = 66216 (102a8 hex)
+U-Boot&gt; bootcircle 0x80000
+PSCI: v1.1
+Starting Circle at 0x80000 (DTB 0x2efec100)
+
+Starting kernel ...
+
+Host not halted after 16000 microseconds.</code></pre>
+<p>The <code>tftpd.py</code> window shows a line with <code>RRQ kernel_2712.img</code>. After <code>Starting kernel ...</code> the serial console goes <strong>quiet</strong>: this sample prints nothing, and only the LED shows it working. (Ignore <code>Host not halted</code>: it's a harmless message from the USB controller as U-Boot hands over.) The <strong>ACT LED flashes 10 times</strong>.</p>
+<p>About 10 seconds later the program returns <code>ShutdownReboot</code>. The board restarts and runs L1's whole boot chain again: <code>BOOTSYS</code>, <code>BOOTLOADER</code>, U-Boot, then its normal program from the eMMC.</p>
+<h2 id="if-not">If not</h2>
+<ul><li><strong><code>tftp</code> returns at once with no output</strong> -&gt; USB isn't started (L2's question 2) -&gt; type <code>usb start</code> first.</li><li><strong><code>Waiting for Ethernet connection... unable to connect</code>, then <code>Rx: failed to receive: -5</code>; on the Mac, <code>netstat -I en7</code> shows 0 packets in</strong> -&gt; the cable is in the IO board's RJ45 (U-Boot's <code>eth0</code>) -&gt; move it to the Realtek USB adapter.</li><li><strong><code>ARP Retry count exceeded; starting again</code>, just after <code>usb start</code></strong> -&gt; the link has only just come up, and the first address lookups were missed -&gt; run the same <code>tftp</code> line again. The second try works. (<code>flash.py</code> retries the same way.)</li><li><strong><code>File not found</code></strong> -&gt; <code>tftpd.py</code> is serving another folder -&gt; check its <code>--root</code>.</li><li><strong><code>tftpd.py</code>: address already in use</strong> -&gt; another TFTP server is running (or <code>flash.py</code>) -&gt; stop it first.</li></ul>
+<h2 id="safety-note">Safety note</h2>
+<p>Notice what U-Boot just did: it ran <strong>whatever arrived over the cable</strong>. That's perfect for learning and dangerous for a safety device. Anything on that cable could decide what the machine runs. That's why the finished monitor boots only from the eMMC, with an image that was checked before it was written there (L6).</p>
+<h2 id="check-yourself">Check yourself</h2>
+<ol><li>Where does the sample live while it runs: on the eMMC, or only in memory?</li><li>Why must a Circle image be loaded at <code>0x80000</code>?</li></ol>
+<details><summary>Answers</summary>
+<ol><li>Only in memory, at <code>0x80000</code>. <code>tftp</code> never writes to the eMMC, so a power-cycle forgets it.</li><li>A Circle program is linked to run from that address; it's where the code expects to find itself. (<code>circle_addr=0x80000</code> in U-Boot's settings records the same fact.)</li></ol>
+</details>
+</article>
+<nav class="lessons" aria-label="Lessons"><a href="index.html">Overview</a><span class="here">L3</span><span class="spacer"></span><a href="L2-drive-uboot.html">← L2</a><a href="L4-uart.html">L4 →</a></nav>
+<footer>Generated from <code>L3-first-circle-app.md</code>. Commands and outputs are kept in the Markdown; this page is rebuilt from it.</footer>
+</div>
+</body></html>

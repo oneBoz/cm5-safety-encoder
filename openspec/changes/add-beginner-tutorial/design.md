@@ -49,6 +49,28 @@ The "If not" boxes come from failures this project actually hit:
 
 *Alternatives:* Markdown only, which is plain for beginners; or a page only, which is hard to keep correct.
 
+**D3a. Lesson pages are generated, not written (added 2026-12-10).**
+- Each lesson also has an HTML page, `docs/tutorial/L<n>-<slug>.html`, in the overview page's style, with previous/next navigation. The overview page's lesson cards link to them.
+- The pages are **generated** from the Markdown by `tools/tutorial_html.py` (standard library only; it converts exactly the Markdown the lessons use). So each command and output still has exactly one home, the `.md` file.
+- `tools/tutorial_html.py --check`, run by `tests/tools/test_tutorial_html.py` (part of `make -C tests pytools`), fails when a page is missing or older than its Markdown.
+
+*Alternative:* hand-written HTML pages. Rejected: two copies of every command would drift apart, which D3 exists to prevent.
+
+**D3b. Lesson diagrams are drawn by what they are (added 2026-12-10).**
+The first eight ASCII diagrams took about 97 rows. Most of that was box borders, and five were wider than 75 columns. They are redrawn by kind, in the Markdown only (D3, D3a):
+
+| Kind | Diagrams | Drawn as |
+|---|---|---|
+| Flow | L0 boot chain, L1 debug UART, L2 U-Boot boot steps | Plain ASCII, one line per step, no boxes |
+| Hub | L0 cables, L4 serialmon | Plain ASCII; if still long, a short version plus the full one under `<details>` |
+| Table | L3 Circle program files, L6 flash.py sequence (Mac / CM5), L7 two cores | Markdown tables (they wrap on a phone instead of scrolling) |
+
+- Every fact in an old diagram stays, in the diagram or in the text next to it.
+- L0 links the overview page's system map and boot chain pictures instead of redrawing them.
+- Diagram fences are tagged ` ```diagram `, so a test can tell them from recorded outputs and code. A diagram line is at most **72 columns**. Recorded board outputs (D2 "You should see") are never shortened.
+
+*Alternatives:* Mermaid, which GitHub renders, but the pages would need mermaid.js vendored (about 3 MB) or from a CDN, which breaks offline use from a clone. SVG in the HTML pages only, which is two copies of every diagram, against D3a. Both rejected.
+
 **D4. One boot path from L3 on.**
 Every sample is booted from the `U-Boot>` prompt:
 

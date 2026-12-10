@@ -30,18 +30,26 @@ The monitor is one Circle program (L3) that uses both CPU cores, the UART
 
 ### Two cores, two jobs
 
-```
- core 1 (alone, every 1 ms)                    core 0 (everything else)
- --------------------------------              -------------------------------
- 1 wait for the 1 ms tick                       UART: log lines out, 'ack' in (L4)
- 2 read one SSI frame from the encoder          net device 0: external encoder (ZeroMQ)
- 3 take the latest external sample,             net device 1: status on UDP 5002 (L5)
-   'ack' requests, core 0's heartbeat           print events and a STATUS line / s
- 4 DECIDE: Monitor::Step()  (core/monitor.cpp)
- 5 drive GPIO17, read it back
- 6 publish status and events to core 0  ----->
- 7 kick the 1 s watchdog, only if healthy
-```
+Core 1 runs alone, and repeats the same seven steps every 1 ms:
+
+| Step | Core 1 |
+|---|---|
+| 1 | wait for the 1 ms tick |
+| 2 | read one SSI frame from the encoder |
+| 3 | take the latest external sample, `ack` requests and core 0's heartbeat |
+| 4 | **decide**: `Monitor::Step()` (`core/monitor.cpp`) |
+| 5 | drive GPIO17, read it back |
+| 6 | publish status and events to core 0 |
+| 7 | kick the 1 s watchdog, only if healthy |
+
+Core 0 does everything else, whenever there is work:
+
+| Core 0 job | Lesson |
+|---|---|
+| UART: log lines out, `ack` in | L4 |
+| net device 0: the external encoder (ZeroMQ) | |
+| net device 1: status on UDP 5002 | L5 |
+| print core 1's events, and a STATUS line every second | |
 
 The decision (step 4) is a **pure function** in `core/`, with no hardware
 in it. That's why `make -C tests` can test all of it on the Mac, cycle by

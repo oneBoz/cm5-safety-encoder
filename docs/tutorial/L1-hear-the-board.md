@@ -23,17 +23,15 @@ The CM5 has a dedicated **debug UART**: a small 3-pin connector, separate from
 the 40-pin header. Every stage of the boot chain prints on it, one after
 another, on the same wire:
 
-```
- CM5 debug UART (3 pins: TX, RX, GND)
-        |
-        v
- Debug Probe  --USB-->  Mac:  /dev/cu.usbmodemXXXX
-        |
-   one wire, four speakers, in turn:
-     1. Pi bootloader   "Boot mode: SD ... Loading 'u-boot.bin'"
-     2. ARM firmware     "NOTICE:  BL31: ..."
-     3. U-Boot           "U-Boot 2026.07 ...  Hit any key to stop autoboot"
-     4. Circle program   "logger: Circle 51 started ..."  (L3, L4)
+```diagram
+CM5 debug UART (3 pins: TX, RX, GND)
+  --> Debug Probe --USB--> Mac: /dev/cu.usbmodemXXXX
+
+one wire, four speakers, in turn:
+  1 Pi bootloader   "Boot mode: SD ... Loading 'u-boot.bin'"
+  2 ARM firmware    "NOTICE:  BL31: ..."
+  3 U-Boot          "U-Boot 2026.07 ...  Hit any key to stop autoboot"
+  4 Circle program  "logger: Circle 51 started ..."  (L3, L4)
 ```
 
 ## Do it

@@ -33,49 +33,38 @@ must not protect people or machines.
 Everything the board runs starts from power-on, in four stages. Each stage
 hands over to the next, and each one is a lesson:
 
-```
- POWER ON
-    |
-    v
- +--------------------+      +--------------------------------------+
- | 1. Pi 5 bootloader |----->| eMMC partition 1 ("bootfs", FAT)     |
- |    (in EEPROM)     |      |  config.txt: [pi5] kernel=u-boot.bin  |
- +--------------------+      +--------------------------------------+
-    |
-    v
- +----------------------------------------------------------------+
- | 2. U-Boot  (L2)            talks on the debug UART (L1)         |
- |    loads settings, counts down 3 s, then runs "bootcmd":       |
- |      fatload mmc 0:1 0x80000 safety-encoder.img                |
- |      bootcircle 0x80000                                        |
- |    or, by hand:  usb start; tftp 0x80000 <file>; bootcircle    |
- +----------------------------------------------------------------+
-    |
-    v
- +----------------------------------------------------------------+
- | 3. A Circle program (L3)   your C++ code, no operating system  |
- |    kernel_2712.img, built on the Mac                           |
- +----------------------------------------------------------------+
-    |
-    v
- +----------------------------------------------------------------+
- | 4. The safety monitor (L7) is one such Circle program:         |
- |    core 1 runs the 1 ms safety cycle, core 0 the rest          |
- +----------------------------------------------------------------+
+```diagram
+POWER ON
+ 1 Pi 5 bootloader (in EEPROM)
+   reads eMMC partition 1 ("bootfs", FAT):
+   config.txt  [pi5] kernel=u-boot.bin
+     v
+ 2 U-Boot (L2), talking on the debug UART (L1)
+   loads settings, counts down 3 s, then runs "bootcmd":
+     fatload mmc 0:1 0x80000 safety-encoder.img; bootcircle 0x80000
+   or, by hand:  usb start; tftp 0x80000 <file>; bootcircle 0x80000
+     v
+ 3 A Circle program (L3): your C++ code, no operating system
+   kernel_2712.img, built on the Mac
+     v
+ 4 The safety monitor (L7), one such Circle program:
+   core 1 runs the 1 ms safety cycle, core 0 the rest
 ```
 
 And the cables, which are the other half of the picture:
 
+```diagram
+Mac ("the station")
+  USB --- Debug Probe --- 3-pin lead --> CM5 debug UART   (L1, L4)
+  en7 192.168.2.44 --- Ethernet cable --> Realtek USB adapter  (L5)
+                                (plugged into a CM5 USB port)
+CM5 onboard RJ45 (eth0) --> encoder network 192.168.3.x   (L5, L7)
+CM5 40-pin header ------> SSI encoder, relay driver       (L7)
 ```
-            Mac  ("the station")
-   +---------------------------------+
-   | USB  <---- Debug Probe ---------+---- 3-pin lead --> CM5 debug UART   (L1, L4)
-   | en7 192.168.2.44  <---- Ethernet cable ----> Realtek USB adapter      (L5)
-   +---------------------------------+               (in a CM5 USB port)
 
-   CM5 onboard RJ45 (eth0) ---> encoder network 192.168.3.x    (L5, L7)
-   CM5 40-pin header --------> SSI encoder, relay driver        (L7)
-```
+The [overview page](index.html) draws both as pictures:
+[what talks to what](index.html#map) and
+[from power-on to your program](index.html#boot).
 
 The ladder:
 

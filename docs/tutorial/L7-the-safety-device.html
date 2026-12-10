@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Generated from L7-the-safety-device.md by tools/tutorial_html.py. Edit the Markdown, then rerun. -->
+<title>L7: The safety device</title>
+<style>
+:root{color-scheme:light dark;
+--bg:#eef0f2;--panel:#fff;--ink:#121417;--mute:#5a606a;--line:#cbd0d6;
+--link:#1f6fd1;--code-bg:#f3f4f6;--chip:#e6e9ed;--safe:#b3261e}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--link:#6aaaff;--code-bg:#15171a;--chip:#2a2e34;--safe:#ff8a80}}
+:root[data-theme=dark]{
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--link:#6aaaff;--code-bg:#15171a;--chip:#2a2e34;--safe:#ff8a80}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.wrap{max-width:820px;margin:0 auto;padding:clamp(20px,4vw,40px) max(16px,4vw) 48px}
+nav.lessons{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:14px;color:var(--mute);margin-bottom:20px}
+nav.lessons a{color:var(--link);text-decoration:none}
+nav.lessons a:hover{text-decoration:underline}
+nav.lessons .here{font:600 12px ui-monospace,Menlo,monospace;padding:2px 8px;border-radius:6px;background:var(--chip);color:var(--ink)}
+nav.lessons .spacer{flex:1}
+article{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(18px,4vw,36px)}
+h1{font-size:clamp(28px,4vw,38px);line-height:1.12;letter-spacing:-.02em;margin:0 0 6px;font-weight:650}
+h2{font-size:21px;margin:34px 0 10px;padding-top:14px;border-top:1px solid var(--line);font-weight:650;letter-spacing:-.01em}
+h3{font-size:17px;margin:24px 0 8px;font-weight:650}
+p{margin:0 0 12px}
+a{color:var(--link)}
+ul,ol{margin:0 0 12px;padding-left:24px}
+li{margin:4px 0}
+li>ul,li>ol{margin:6px 0}
+li>p{margin:6px 0}
+code{font:13.5px ui-monospace,Menlo,monospace;background:var(--code-bg);border-radius:5px;padding:1px 5px}
+pre{background:var(--code-bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-x:auto;margin:8px 0 14px;line-height:1.45}
+pre code{background:none;padding:0;font-size:13px;white-space:pre;tab-size:4}
+.scroll{overflow-x:auto;margin:8px 0 14px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:550}
+blockquote{margin:10px 0 14px;padding:10px 16px;border-left:4px solid var(--safe);background:var(--code-bg);border-radius:8px}
+blockquote p:last-child{margin:0}
+details{margin:10px 0;padding:10px 14px;border:1px solid var(--line);border-radius:10px}
+summary{cursor:pointer;font-weight:600}
+footer{margin-top:20px;color:var(--mute);font-size:13px}
+@media(max-width:560px){table{font-size:14px}th,td{padding:6px 8px}}
+</style>
+</head><body>
+<div class="wrap">
+<nav class="lessons" aria-label="Lessons"><a href="index.html">Overview</a><span class="here">L7</span><span class="spacer"></span><a href="L6-make-it-permanent.html">← L6</a></nav>
+<article>
+<h1>L7: The safety device</h1>
+<h2 id="goal">Goal</h2>
+<p>Read the safety monitor's start-up on the serial console, and explain every line from what L1–L6 taught: why it starts tripped, why <code>ack</code> is refused, and what makes the relay drop.</p>
+<h2 id="you-need">You need</h2>
+<ul><li>L1–L6. The firmware on the eMMC (L6).</li><li>For the full system, the encoder and relay wiring in <a href="../wiring.html">wiring.html</a> and <a href="../bringup.md#1-wiring">bringup.md §1</a>. You can read this lesson's log without them: the board then reports the missing parts, which is the point.</li></ul>
+<h2 id="concept">Concept</h2>
+<p>The monitor is one Circle program (L3) that uses both CPU cores, the UART (L4), both network stacks (L5), and four GPIO pins:</p>
+<div class="scroll"><table><thead><tr><th>GPIO</th><th>Header pin</th><th>Role</th></tr></thead><tbody><tr><td>GPIO11</td><td>23</td><td>SSI clock out, through the RS-422 board to the encoder</td></tr><tr><td>GPIO9</td><td>21</td><td>SSI data in, from the encoder</td></tr><tr><td>GPIO17</td><td>11</td><td>relay command: <strong>high = energised = the axis may run</strong></td></tr><tr><td>(ACT LED)</td><td>–</td><td>– (only L3's sample uses it)</td></tr></tbody></table></div>
+<h3 id="two-cores-two-jobs">Two cores, two jobs</h3>
+<p>Core 1 runs alone, and repeats the same seven steps every 1 ms:</p>
+<div class="scroll"><table><thead><tr><th>Step</th><th>Core 1</th></tr></thead><tbody><tr><td>1</td><td>wait for the 1 ms tick</td></tr><tr><td>2</td><td>read one SSI frame from the encoder</td></tr><tr><td>3</td><td>take the latest external sample, <code>ack</code> requests and core 0's heartbeat</td></tr><tr><td>4</td><td><strong>decide</strong>: <code>Monitor::Step()</code> (<code>core/monitor.cpp</code>)</td></tr><tr><td>5</td><td>drive GPIO17, read it back</td></tr><tr><td>6</td><td>publish status and events to core 0</td></tr><tr><td>7</td><td>kick the 1 s watchdog, only if healthy</td></tr></tbody></table></div>
+<p>Core 0 does everything else, whenever there is work:</p>
+<div class="scroll"><table><thead><tr><th>Core 0 job</th><th>Lesson</th></tr></thead><tbody><tr><td>UART: log lines out, <code>ack</code> in</td><td>L4</td></tr><tr><td>net device 0: the external encoder (ZeroMQ)</td><td></td></tr><tr><td>net device 1: status on UDP 5002</td><td>L5</td></tr><tr><td>print core 1's events, and a STATUS line every second</td><td></td></tr></tbody></table></div>
+<p>The decision (step 4) is a <strong>pure function</strong> in <code>core/</code>, with no hardware in it. That's why <code>make -C tests</code> can test all of it on the Mac, cycle by cycle. <code>firmware/</code> holds only the thin layer that touches the hardware.</p>
+<h3 id="the-safe-state-and-the-rules-that-protect-it">The safe state, and the rules that protect it</h3>
+<ul><li><strong>De-energise to trip.</strong> The safe state is the relay <strong>off</strong> (GPIO17 low), so a cut wire, lost power or a crash all fail towards safe. A 10 kΩ pull-down keeps it off while the CM5 boots.</li><li><strong>Power-up starts tripped</strong> (<code>TRIP power-up</code>). Nothing runs until a person acknowledges.</li><li><strong>Trips latch.</strong> The first reason is kept until an accepted <code>ack</code>, and later ones are only logged (<code>also ...</code>).</li><li><p><strong><code>ack</code> is accepted only if everything is fine <em>right now</em>:</strong></p>
+<ul><li>the position is trusted and inside the window;</li><li>the external encoder is valid;</li><li>the two encoders agree within the tolerance;</li><li>there is no supervision fault.</li></ul>
+<p>It comes only from the serial console (L4).</p></li><li><strong>Watchdog.</strong> If core 1 stops kicking it for 1 s (a hang, an overrun), the board resets, and it comes back tripped. A panic drives GPIO17 low first.</li></ul>
+<p>Trip reasons: <code>power-up</code>, <code>under-limit</code>, <code>over-limit</code>, <code>encoder-fault</code>, <code>ext-fault</code>, <code>discrepancy</code>, <code>overrun</code>, <code>output-mismatch</code>, <code>net-stale</code> (<a href="../bringup.md#5-operation">bringup.md §5</a>).</p>
+<h2 id="do-it">Do it</h2>
+<ol><li>Start <code>serialmon.py</code>, power-cycle, and let the board boot (L6: from the eMMC).</li><li>Find these lines in <code>../run/serial.log</code> and match each one to the diagram above:
+<pre><code class="lang-sh">grep -a -E "safety-encoder|net device|core1 alive|TRIP|also |STATUS" ../run/serial.log | tail -20</code></pre></li><li>Acknowledge: <code>echo 'ack' &gt; ../run/serial.in</code> (L4). Read the reason it gives.</li><li>Walk the code in this order, about 15 minutes:
+<ul><li><code>firmware/kernel.cpp</code>, <code>CKernel::Initialize()</code>: what L4 and L5 showed, in the order it happens.</li><li><code>firmware/safety_core.cpp</code>, <code>SafetyCore::Run()</code>: steps 1–7 above.</li><li><code>core/monitor.cpp</code>, <code>Monitor::Step()</code>: the decision.</li><li><code>core/limit_monitor.cpp</code>: the latch and the <code>ack</code> rules.</li><li><code>core/config.h</code>: every limit, pin, address and time, fixed at build time.</li><li><code>tests/test_monitor.cpp</code>: the same rules as runnable examples.</li></ul></li></ol>
+<h2 id="you-should-see">You should see</h2>
+<p>Recorded on 2026-12-07 (build <code>SE-0.1.0, built Dec  7 2026 15:49:36</code>), encoder connected, no external encoder:</p>
+<pre><code>00:00:00.13 kernel: safety-encoder SE-0.1.0, built Dec  7 2026 15:49:36
+00:00:00.13 kernel: window [10000, 200000] counts, cross tolerance 100000 urad (runtime bounds [10000, 500000]), single NIC: no
+...
+00:00:01.11 kernel: 2 net device(s) registered
+00:00:01.11 kernel:   net device 0: MAC 2C:CF:67:DF:7F:72
+00:00:01.11 kernel:   net device 1: MAC 00:E0:4C:68:02:95
+00:00:01.11 kernel: encoder network: 192.168.3.49 on net device 0
+00:00:01.11 kernel: boot id 5E941466 (4 hardware random words, 9 samples)
+00:00:01.11 kernel: frontend network: 192.168.2.49 on net device 1
+00:00:01.13 mcore: CPU core 1 started
+...
+00:00:01.14 kernel: core1 alive: safety cycle running, watchdog 1s
+00:00:01.14 safety: [    0.000000] TRIP power-up pos=untrusted
+00:00:01.14 safety: [    0.000000] external channel invalid: ext-disconnected
+00:00:01.14 safety: [    0.000000] also encoder-fault (latched reason unchanged) pos=untrusted
+00:00:01.14 safety: [    0.000000] also ext-fault (latched reason unchanged) (ext-disconnected) pos=untrusted
+00:00:01.14 status: status interface on UDP port 5002 (XREQ v1/v2, XSET)
+00:00:01.14 safety: [    0.001000] also over-limit (latched reason unchanged) pos=16302060
+00:00:02.14 safety: [    1.000000] STATUS tripped: power-up pos=16302060 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=163us gap_max=1000us tol=0.100000</code></pre>
+<p>How to read it:</p>
+<ul><li><strong>Cycle 0</strong> (<code>[0.000000]</code>): no frame has been read yet, so the position is <code>untrusted</code> (<code>also encoder-fault</code>). No external encoder answers (<code>also ext-fault</code>).</li><li><strong>Cycle 1</strong> (<code>[0.001000]</code>): the encoder is trusted, but its position, 16302060, is outside the window <code>[10000, 200000]</code> (<code>also over-limit</code>). The latched reason stays <code>power-up</code> throughout.</li><li><strong>The <code>STATUS</code> line</strong>, once a second:
+<ul><li><code>ssi_bad=0</code>: every SSI frame was valid;</li><li><code>ext=ext-disconnected</code>: no external encoder;</li><li><code>cyc_max=163us</code>: the longest 1 ms cycle so far was 163 µs of work.</li></ul></li></ul>
+<p>And an <code>ack</code> with no encoder connected (recorded 2026-11-25):</p>
+<pre><code>00:12:45.38 kernel: console: ack requested
+00:12:45.38 safety: [  764.240000] ack rejected: encoder-fault (idle-low) pos=untrusted</code></pre>
+<p>The board names the <strong>first</strong> thing blocking the acknowledgement. Fix that one, <code>ack</code> again, and it names the next. It runs (<code>ACK accepted: running</code>) only when nothing is left.</p>
+<h2 id="if-not">If not</h2>
+<ul><li><strong>No <code>core1 alive</code>; <code>CPU core 1 did not start</code></strong> -&gt; the known BCM2712 cache bug (<a href="../bringup.md">bringup.md</a>, "Known Circle issue") -&gt; power-cycle; report it if it repeats.</li><li><strong>The board restarts every few seconds</strong> -&gt; the watchdog fires: core 1 is not healthy -&gt; read the last lines before each restart. A panic message names the cause.</li><li><strong><code>ssi_bad</code> climbs by 1000 per second</strong> -&gt; every SSI frame fails (encoder unplugged or miswired, or the RS-422 board unpowered) -&gt; check <a href="../wiring.html">wiring.html</a>.</li></ul>
+<h2 id="safety-note">Safety note</h2>
+<p>Each lesson added one piece, and here they meet:</p>
+<ul><li><strong>L1, L4:</strong> the console is the board's voice and the only way to acknowledge.</li><li><strong>L2:</strong> the boot settings are recorded configuration.</li><li><strong>L3:</strong> bare metal means predictable timing, and you own every fault.</li><li><strong>L5:</strong> the encoder data has its own network, with fixed addresses.</li><li><strong>L6:</strong> the board only boots a checked image.</li></ul>
+<p>The monitor adds the rules above: a de-energised safe state, a tripped start, latching, a strict <code>ack</code>, a watchdog. Remember <strong>L0</strong>: this is an educational demonstrator. Use it to learn the practices, not to protect people or machines.</p>
+<h2 id="check-yourself">Check yourself</h2>
+<ol><li>The Mac's frontend network goes down while the system is running. Does the relay drop?</li><li>Why does the board start tripped even when every input is healthy?</li></ol>
+<details><summary>Answers</summary>
+<ol><li>No. The frontend network only carries status out, so losing it is not a trip condition. Losing the <strong>encoder</strong> network makes the external channel invalid (<code>ext-fault</code>), and that does trip.</li><li>A restart (a power cut, a watchdog reset) must never put the machine back in motion by itself. A person checks and types <code>ack</code>.</li></ol>
+</details>
+</article>
+<nav class="lessons" aria-label="Lessons"><a href="index.html">Overview</a><span class="here">L7</span><span class="spacer"></span><a href="L6-make-it-permanent.html">← L6</a></nav>
+<footer>Generated from <code>L7-the-safety-device.md</code>. Commands and outputs are kept in the Markdown; this page is rebuilt from it.</footer>
+</div>
+</body></html>

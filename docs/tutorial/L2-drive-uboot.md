@@ -20,17 +20,14 @@ eMMC's FAT partition).
 
 Every boot, U-Boot does the same three things:
 
-```
- load settings (uboot.env)
-        |
-        v
- run "preboot"           extra start-up steps (here: maybe USB and a web loader)
-        |
-        v
- count down "bootdelay"  (3 s)  -- any key here -->  U-Boot> prompt (you, now)
-        |
-        v  (no key)
- run "bootcmd"           what the board boots by itself
+```diagram
+load settings (uboot.env)
+  v
+run "preboot"      extra start-up steps (here: maybe USB, a web loader)
+  v
+count down "bootdelay" (3 s) -- any key --> U-Boot> prompt (you, now)
+  v  (no key)
+run "bootcmd"      what the board boots by itself
 ```
 
 **This board is shared with other projects.** Its settings decide what boots
