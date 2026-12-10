@@ -58,7 +58,7 @@ TEST(xreq_v2_accepted_v9_rejected) {
     CHECK_EQ(ver, 2);
     req[4] = 9;
     CHECK(se::ParseXreq(req, 12, &id, &ver) == se::XreqResult::BadVersion);
-    req[4] = 4;   // versions 1..3 exist (add-operator-console added 3)
+    req[4] = 5;   // versions 1..4 exist (add-az-el-zone-inhibit added 4)
     CHECK(se::ParseXreq(req, 12, &id, &ver) == se::XreqResult::BadVersion);
 }
 

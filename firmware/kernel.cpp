@@ -4,6 +4,9 @@
 #include "core/monitor.h"
 #include "firmware/boot_id.h"
 #include "firmware/shared_state.h"
+#if CFG_ZONE_INHIBIT
+#include "firmware/zone_map.h"
+#endif
 #include <circle/memory.h>
 #include <circle/memorymap.h>
 #include <circle/netdevice.h>
@@ -103,12 +106,40 @@ boolean CKernel::Initialize() {
                    (unsigned)se::cfg::LIMIT_MIN, (unsigned)se::cfg::LIMIT_MAX, se::cfg::CROSS_TOL_URAD,
                    se::cfg::CROSS_TOL_MIN_URAD, se::cfg::CROSS_TOL_MAX_URAD,
                    se::cfg::SINGLE_NIC ? "yes" : "no");
+#if CFG_ZONE_INHIBIT
+    {
+        const se::ZoneMap &zm = se::zonemap::Map();
+        char line[120];
+        se::FormatZoneMapLine(&zm, se::ZoneMapHashOk(zm), line, sizeof line);
+        m_Logger.Write(From, LogNotice, "%s", line);
+        m_Logger.Write(From, LogNotice,
+                       "zone inhibit: el SSI data GPIO%u, clock GPIO%u%s; inhibit GPIO%u; az window [%d, %d] mdeg",
+                       se::cfg::GPIO_EL_SSI_DATA,
+                       se::cfg::EL_SSI_SHARED_CLOCK ? se::cfg::GPIO_SSI_CLOCK : se::cfg::GPIO_EL_SSI_CLOCK,
+                       se::cfg::EL_SSI_SHARED_CLOCK ? " (shared with az)" : "",
+                       se::cfg::GPIO_INHIBIT, (int)se::cfg::AZ_LIMIT_MIN_MDEG,
+                       (int)se::cfg::AZ_LIMIT_MAX_MDEG);
+    }
+#endif
     se::BootIdCollector bootId;
     bootId.AddCounterSample();
 
     // Hardware owned by core 1: relay output-low, SSI clock idle high.
     m_pRelay = new se::GpioRelay();
+#if CFG_ZONE_INHIBIT
+    // Zone build: inhibit output-low; elevation on its own clock or sampled
+    // on the azimuth clock (design D2).
+    m_pInhibit = new se::GpioInhibit();
+    if (se::cfg::EL_SSI_SHARED_CLOCK) {
+        m_pSsi = new se::BitBangSsiPort(se::cfg::GPIO_SSI_CLOCK, se::cfg::GPIO_SSI_DATA,
+                                        se::cfg::GPIO_EL_SSI_DATA);
+    } else {
+        m_pSsi = new se::BitBangSsiPort();
+        m_pSsiEl = new se::BitBangSsiPort(se::cfg::GPIO_EL_SSI_CLOCK, se::cfg::GPIO_EL_SSI_DATA);
+    }
+#else
     m_pSsi = new se::BitBangSsiPort();
+#endif
 
     // Onboard eth0 first so it becomes net device 0, then USB (adapter = 1).
     if (!CNetDevice::InitializeOnBoardDevice()) {
@@ -183,7 +214,7 @@ boolean CKernel::Initialize() {
     CleanToPointOfCoherency(MEM_KERNEL_START, MEM_HEAP_START + 64 * MEGABYTE - MEM_KERNEL_START);
 
     // Core 1 last, after all core-0 initialisation.
-    m_pSafety = new se::SafetyCore(m_pSsi, m_pRelay);
+    m_pSafety = new se::SafetyCore(m_pSsi, m_pRelay, m_pSsiEl, m_pInhibit);
     m_pRunner = new CSafetyCoreRunner(CMemorySystem::Get(), m_pSafety);
     if (!m_pRunner->Initialize()) {
         m_Logger.Write(From, LogPanic, "cannot start core 1");
@@ -227,7 +258,7 @@ void CKernel::DrainEvents() {
 void CKernel::StatusLine() {
     se::SnapshotBox box;
     if (!se::g_Shared.snapshot.Read(&box, 16)) return;
-    char buf[200];
+    char buf[320];      // the zone build's STATUS line is about 270 characters
     se::FormatStatus(box.s, (u64)box.s.uptimeMs * 1000, buf, sizeof buf);
     m_Logger.Write("safety", LogNotice, "%s", buf);
 }

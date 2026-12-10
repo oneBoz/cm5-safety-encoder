@@ -54,4 +54,14 @@ const char *SsiInvalidName(SsiInvalid r) {
     return "?";
 }
 
+const char *SubjectName(Subject s) {
+    switch (s) {
+    case Subject::None:    return "";
+    case Subject::Az:      return "az";
+    case Subject::El:      return "el";
+    case Subject::Inhibit: return "inhibit output";
+    }
+    return "?";
+}
+
 } // namespace se

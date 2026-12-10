@@ -12,6 +12,11 @@ namespace se {
 struct LimitParams {
     int64_t limitMin = cfg::LIMIT_MIN;
     int64_t limitMax = cfg::LIMIT_MAX;
+    // Zone inhibit build: the window is in azimuth millidegrees instead
+    // (spec zone-inhibit, "Azimuth hard window").
+    bool    useAzMdeg = cfg::ZONE_INHIBIT;
+    int32_t azLimitMinMdeg = cfg::AZ_LIMIT_MIN_MDEG;
+    int32_t azLimitMaxMdeg = cfg::AZ_LIMIT_MAX_MDEG;
 };
 
 enum class WindowResult : uint8_t { Inside, Under, Over };
@@ -26,6 +31,8 @@ struct Conditions {
     bool       netStale = false;
     bool       ssiTrusted = false;
     uint32_t   ssiPosition = 0;
+    int32_t    azMdeg = 0;               // used instead when useAzMdeg
+    bool       configBad = false;        // start-up self-check failed: never ack
     bool       extValid = false;
     bool       discrepancy = false;      // cross-check declared (persisted)
     bool       crossWithinTol = false;   // instantaneous agreement (for ack)

@@ -1,0 +1,12 @@
+{
+  "comment": "Keep-out zones for the az/el mount (openspec add-az-el-zone-inhibit). Angles in degrees. After editing, run: python3 tools/zone_map.py",
+  "travel": {"az_deg": [-270, 270], "el_deg": [0, 90]},
+  "cell_deg": 1.0,
+  "margin_deg": 2.0,
+  "zones": [
+    {
+      "name": "example (the concept sketch's polygon)",
+      "polygon": [[-110.8, 76.2], [0.0, 84.5], [110.8, 65.8], [90.0, 20.8], [-27.7, 10.4], [-90.0, 31.2]]
+    }
+  ]
+}

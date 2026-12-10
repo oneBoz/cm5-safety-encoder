@@ -5,7 +5,7 @@
 //
 //   fake_board [--port 15002] [--key FILE] [--boot-id HEX]
 //              [--distance RAD] [--mode running|tripped] [--pos COUNTS]
-//              [--limits MIN MAX] [--log FILE]
+//              [--limits MIN MAX] [--log FILE] [--zone AZ_DEG EL_DEG]
 //
 // --mode running acknowledges automatically once both channels are valid;
 // tripped stays in power-up. --log appends serial-console lines in the
@@ -16,6 +16,12 @@
 //   ack             operator acknowledgement
 //   stop / start    stop / resume answering UDP (board "not responding")
 //   quit
+// --zone (add-az-el-zone-inhibit 5.2) runs the monitor in zone mode with the
+// built-in map (firmware/zone_map.h) and the core/config.h calibration, the
+// mount starting at AZ_DEG, EL_DEG; status replies then carry the v4 zone
+// block and STATUS lines the zone tail. Extra stdin commands:
+//   az DEG / el DEG  slew there at 50 deg/s (the external channel follows)
+//   elbad 1|0        elevation encoder unplugged / plugged back in
 // Safety-cycle time is virtual (exactly 1 ms per cycle, paced by the wall
 // clock), so the Mac's scheduler cannot cause overrun trips. Log lines match
 // the firmware's.
@@ -24,9 +30,11 @@
 #include "core/text.h"
 #include "firmware/shared.h"
 #include "firmware/tol_exchange.h"
+#include "firmware/zone_map.h"
 #include "../fakes.h"
 
 #include <arpa/inet.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -71,12 +79,24 @@ struct Shared {
     std::atomic<double> distance{0.0};
     std::atomic<bool> stop{false};
     std::atomic<bool> answering{true};
+    std::atomic<double> azTarget{0.0}, elTarget{0.0};   // --zone: pointing, deg
+    std::atomic<bool> elBad{false};
 };
 
-void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits) {
+// --zone: raw encoder count for an angle, with the core/config.h calibration.
+uint32_t RawAt(double deg, int64_t zero, int64_t ratio) {
+    double c = (double)zero + deg * 4096.0 * (double)ratio / 360.0;
+    return (uint32_t)(int64_t)(c < 0 ? c - 0.5 : c + 0.5);
+}
+
+void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, bool zone) {
     se::MonitorParams mp;
     mp.limits = limits;
+    mp.zoneEnabled = zone;
+    if (zone) mp.zoneMap = &se::zonemap::Map();
     se::Monitor mon(mp);
+    double az = sh.azTarget.load(), el = sh.elTarget.load();
+    const double SLEW = 0.05;     // deg per 1 ms cycle: 50 deg/s
     se::TolApplier tol;
     uint32_t cycles = 0;
     uint64_t now = 1000000;
@@ -99,6 +119,16 @@ void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits) 
         in.ext.rxTimeUs = now - 300;
         in.ext.yaw = se::SsiAngle(pos) + sh.distance.load();
         in.ext.pitch = 0.0;
+        if (zone) {
+            double ta = sh.azTarget.load(), te = sh.elTarget.load();
+            az += ta > az ? std::min(SLEW, ta - az) : -std::min(SLEW, az - ta);
+            el += te > el ? std::min(SLEW, te - el) : -std::min(SLEW, el - te);
+            uint32_t azRaw = RawAt(az, mp.azZeroRaw, mp.azRatio), elRaw = RawAt(el, mp.elZeroRaw, mp.elRatio);
+            in.ssi = setest::CleanFrame(azRaw);
+            in.ssiEl = sh.elBad.load() ? setest::UnpluggedFrame() : setest::CleanFrame(elRaw);
+            in.ext.yaw = se::SsiAngle(azRaw) + sh.distance.load();
+            in.ext.pitch = se::SsiAngle(elRaw);
+        }
         in.ext.accepted = ++accepted;
         uint32_t ack = sh.ackRequests.load();
         in.ackRequest = ack != lastAck;
@@ -111,10 +141,11 @@ void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits) 
 
         tol.Step(sh.tolRequest, sh.tolResult, [&mon](uint32_t urad) { return mon.SetTolerance(urad); });
         se::MonitorOutputs out = mon.Step(in);
-        mon.CheckOutput(out.relay, &out);     // ideal relay: readback = command
+        if (zone) mon.CheckOutputs(out.relay, out.inhibitHigh, &out);   // ideal outputs
+        else mon.CheckOutput(out.relay, &out);     // ideal relay: readback = command
         out.snapshot.worstCycleUs = 40;
         sh.snapshot.Write(out.snapshot);
-        char buf[220];
+        char buf[320];
         for (size_t i = 0; i < out.nEvents; i++) {
             se::FormatEvent(out.events[i], buf, sizeof buf);
             Log(buf);
@@ -144,6 +175,8 @@ int main(int argc, char **argv) {
     uint32_t pos = 100000;                 // inside the default window
     se::LimitParams limits;
     const char *logPath = nullptr;
+    bool zone = false;
+    double az0 = 0.0, el0 = 0.0;
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string a = argv[i];
         if (a == "--port") port = std::atoi(argv[i + 1]);
@@ -156,6 +189,12 @@ int main(int argc, char **argv) {
         else if (a == "--limits" && i + 2 < argc) {
             limits.limitMin = std::atoll(argv[i + 1]);
             limits.limitMax = std::atoll(argv[i + 2]);
+            i++;
+        }
+        else if (a == "--zone" && i + 2 < argc) {
+            zone = true;
+            az0 = std::atof(argv[i + 1]);
+            el0 = std::atof(argv[i + 2]);
             i++;
         }
         else { std::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
@@ -171,17 +210,31 @@ int main(int argc, char **argv) {
     }
 
     char line[220];
+    if (zone) {     // the firmware logs these before the boot id line
+        const se::ZoneMap &zm = se::zonemap::Map();
+        se::FormatZoneMapLine(&zm, se::ZoneMapHashOk(zm), line, sizeof line);
+        LogFrom("kernel", line);
+        std::snprintf(line, sizeof line, "zone inhibit: el SSI data GPIO%u, clock GPIO%u; inhibit GPIO%u; "
+                      "az window [%d, %d] mdeg (fake board)", se::cfg::GPIO_EL_SSI_DATA, se::cfg::GPIO_EL_SSI_CLOCK,
+                      se::cfg::GPIO_INHIBIT, (int)se::cfg::AZ_LIMIT_MIN_MDEG, (int)se::cfg::AZ_LIMIT_MAX_MDEG);
+        LogFrom("kernel", line);
+    }
     std::snprintf(line, sizeof line, "boot id %08X (fake board, 0 hardware random words, 0 samples)", bootId);
     LogFrom("kernel", line);
 
     static Shared sh;
     sh.distance = distance;
-    std::thread safety(SafetyLoop, std::ref(sh), running, pos, limits);
+    sh.azTarget = az0;
+    sh.elTarget = el0;
+    std::thread safety(SafetyLoop, std::ref(sh), running, pos, limits, zone);
     std::thread input([] {
         std::string cmd;
         while (std::cin >> cmd) {
             if (cmd == "distance") { double d; std::cin >> d; sh.distance = d; }
             else if (cmd == "ack") { sh.ackRequests++; LogFrom("kernel", "console: ack requested"); }
+            else if (cmd == "az") { double d; std::cin >> d; sh.azTarget = d; }
+            else if (cmd == "el") { double d; std::cin >> d; sh.elTarget = d; }
+            else if (cmd == "elbad") { int b; std::cin >> b; sh.elBad = b != 0; }
             else if (cmd == "stop") sh.answering = false;
             else if (cmd == "start") sh.answering = true;
             else if (cmd == "quit") break;
@@ -200,8 +253,8 @@ int main(int argc, char **argv) {
     }
     timeval tv{0, 100000};
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    std::snprintf(line, sizeof line, "fake_board: UDP 127.0.0.1:%d, boot id %08X, mode %s, distance %.6f",
-                  port, bootId, running ? "running" : "tripped", distance);
+    std::snprintf(line, sizeof line, "fake_board: UDP 127.0.0.1:%d, boot id %08X, mode %s, distance %.6f%s",
+                  port, bootId, running ? "running" : "tripped", distance, zone ? ", zone" : "");
     {   // banner on stdout only (tests wait for it), not in the serial log
         std::lock_guard<std::mutex> lk(g_logMutex);
         std::printf("%s\n", line);

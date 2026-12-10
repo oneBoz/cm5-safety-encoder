@@ -47,6 +47,67 @@
 #define CFG_CROSS_TOL_MAX_RAD 0.50     // PLACEHOLDER, rad, highest runtime tolerance
 #endif
 
+// ---------------------------------------------------------------- zone inhibit
+// Two-axis keep-out zones (openspec add-az-el-zone-inhibit). Off by default:
+// with 0 the firmware is the single-axis monitor. `make ZONE=1` turns it on.
+// Angles are millidegrees (mdeg). Azimuth = the AHM58N above (multiturn,
+// absolute across turns); elevation = a second, singleturn SSI encoder with
+// the same 25-bit frame. Both: 4096 counts per encoder turn.
+#ifndef CFG_ZONE_INHIBIT
+#define CFG_ZONE_INHIBIT 0
+#endif
+#ifndef CFG_AZ_ZERO_RAW
+#define CFG_AZ_ZERO_RAW 16300000       // PLACEHOLDER, raw count at azimuth 0
+#endif
+#ifndef CFG_AZ_RATIO
+#define CFG_AZ_RATIO 1                 // PLACEHOLDER, encoder turns per azimuth turn
+#endif
+#ifndef CFG_EL_ZERO_RAW
+#define CFG_EL_ZERO_RAW 0              // PLACEHOLDER, raw count at elevation 0
+#endif
+#ifndef CFG_EL_RATIO
+#define CFG_EL_RATIO 1                 // PLACEHOLDER, encoder turns per elevation turn
+#endif
+#ifndef CFG_AZ_TRAVEL_MIN_MDEG
+#define CFG_AZ_TRAVEL_MIN_MDEG -270000 // PLACEHOLDER, the map's azimuth range
+#endif
+#ifndef CFG_AZ_TRAVEL_MAX_MDEG
+#define CFG_AZ_TRAVEL_MAX_MDEG 270000
+#endif
+#ifndef CFG_EL_TRAVEL_MIN_MDEG
+#define CFG_EL_TRAVEL_MIN_MDEG 0       // PLACEHOLDER, the map's elevation range
+#endif
+#ifndef CFG_EL_TRAVEL_MAX_MDEG
+#define CFG_EL_TRAVEL_MAX_MDEG 90000
+#endif
+#ifndef CFG_AZ_LIMIT_MIN_MDEG
+#define CFG_AZ_LIMIT_MIN_MDEG -300000  // PLACEHOLDER, relay window (hard stop)
+#endif
+#ifndef CFG_AZ_LIMIT_MAX_MDEG
+#define CFG_AZ_LIMIT_MAX_MDEG 300000
+#endif
+#ifndef CFG_ZONE_CELL_MDEG
+#define CFG_ZONE_CELL_MDEG 1000        // map cell size (square)
+#endif
+#ifndef CFG_EL_SSI_SHARED_CLOCK
+#define CFG_EL_SSI_SHARED_CLOCK 0      // 1: elevation read on the azimuth clock
+#endif
+#ifndef CFG_PITCH_SIGN
+#define CFG_PITCH_SIGN 1               // PLACEHOLDER, +1 or -1
+#endif
+#ifndef CFG_PITCH_OFFSET_RAD
+#define CFG_PITCH_OFFSET_RAD 0.0       // PLACEHOLDER, rad
+#endif
+#ifndef CFG_GPIO_EL_SSI_DATA
+#define CFG_GPIO_EL_SSI_DATA 10        // pin 19
+#endif
+#ifndef CFG_GPIO_EL_SSI_CLOCK
+#define CFG_GPIO_EL_SSI_CLOCK 5        // pin 29, only without a shared clock
+#endif
+#ifndef CFG_GPIO_INHIBIT
+#define CFG_GPIO_INHIBIT 27            // pin 13, PLACEHOLDER, high = allowed
+#endif
+
 // ---------------------------------------------------------------- networking
 #ifndef CFG_SINGLE_NIC
 #define CFG_SINGLE_NIC 0               // 1: both roles on onboard eth0
@@ -107,6 +168,33 @@ constexpr unsigned GPIO_SSI_CLOCK       = 11;          // pin 23, SPI0 SCLK
 constexpr unsigned GPIO_SSI_DATA        = 9;           // pin 21, SPI0 MISO
 constexpr unsigned GPIO_RELAY           = 17;          // pin 11, PLACEHOLDER
 
+// Zone inhibit (see the CFG_ block above).
+constexpr bool     ZONE_INHIBIT         = CFG_ZONE_INHIBIT != 0;
+constexpr int64_t  AZ_ZERO_RAW          = CFG_AZ_ZERO_RAW;
+constexpr int64_t  AZ_RATIO             = CFG_AZ_RATIO;
+constexpr int64_t  EL_ZERO_RAW          = CFG_EL_ZERO_RAW;
+constexpr int64_t  EL_RATIO             = CFG_EL_RATIO;
+constexpr int32_t  AZ_TRAVEL_MIN_MDEG   = CFG_AZ_TRAVEL_MIN_MDEG;
+constexpr int32_t  AZ_TRAVEL_MAX_MDEG   = CFG_AZ_TRAVEL_MAX_MDEG;
+constexpr int32_t  EL_TRAVEL_MIN_MDEG   = CFG_EL_TRAVEL_MIN_MDEG;
+constexpr int32_t  EL_TRAVEL_MAX_MDEG   = CFG_EL_TRAVEL_MAX_MDEG;
+constexpr int32_t  AZ_LIMIT_MIN_MDEG    = CFG_AZ_LIMIT_MIN_MDEG;
+constexpr int32_t  AZ_LIMIT_MAX_MDEG    = CFG_AZ_LIMIT_MAX_MDEG;
+constexpr int32_t  ZONE_CELL_MDEG       = CFG_ZONE_CELL_MDEG;
+constexpr bool     EL_SSI_SHARED_CLOCK  = CFG_EL_SSI_SHARED_CLOCK != 0;
+constexpr int      PITCH_SIGN           = CFG_PITCH_SIGN;
+constexpr double   PITCH_OFFSET_RAD     = CFG_PITCH_OFFSET_RAD;
+constexpr unsigned GPIO_EL_SSI_DATA     = CFG_GPIO_EL_SSI_DATA;
+constexpr unsigned GPIO_EL_SSI_CLOCK    = CFG_GPIO_EL_SSI_CLOCK;
+constexpr unsigned GPIO_INHIBIT         = CFG_GPIO_INHIBIT;
+
+// Raw count offset of an angle: mdeg * 4096 * ratio / 360000 (rounded away
+// from zero, so the wrap checks below err on the safe side).
+constexpr int64_t MdegToCounts(int64_t mdeg, int64_t ratio) {
+    return mdeg >= 0 ? (mdeg * 4096 * ratio + 359999) / 360000
+                     : -((-mdeg * 4096 * ratio + 359999) / 360000);
+}
+
 // Networks (all PLACEHOLDER). Net device 0 = onboard eth0 (encoder network),
 // net device 1 = USB CDC-ECM adapter (frontend network) unless SINGLE_NIC.
 constexpr bool     SINGLE_NIC           = CFG_SINGLE_NIC != 0;
@@ -152,6 +240,42 @@ static_assert(YAW_OFFSET_RAD > -6.2832 && YAW_OFFSET_RAD < 6.2832,
               "YAW_OFFSET_RAD must be within +-2*pi");
 static_assert(SSI_FRAME_BITS == SSI_DATA_BITS + 1, "SSI frame is data + S");
 static_assert(sizeof(BUILD_ID) == 9, "BUILD_ID must be exactly 8 characters");
+
+// Zone inhibit (checked whether or not it is enabled, so a bad value never waits).
+static_assert(AZ_RATIO >= 1 && AZ_RATIO <= 64, "AZ_RATIO must be 1..64");
+static_assert(EL_RATIO >= 1 && EL_RATIO <= 64, "EL_RATIO must be 1..64");
+static_assert(ZONE_CELL_MDEG >= 100 && ZONE_CELL_MDEG <= 10000,
+              "ZONE_CELL_MDEG must be 100..10000 (0.1 to 10 degrees)");
+static_assert(AZ_TRAVEL_MIN_MDEG < AZ_TRAVEL_MAX_MDEG &&
+              EL_TRAVEL_MIN_MDEG < EL_TRAVEL_MAX_MDEG,
+              "AZ_TRAVEL/EL_TRAVEL: minimum must be below maximum");
+static_assert(AZ_ZERO_RAW >= 0 && AZ_ZERO_RAW <= 16777215 &&
+              AZ_ZERO_RAW + MdegToCounts(AZ_TRAVEL_MIN_MDEG, AZ_RATIO) >= 0 &&
+              AZ_ZERO_RAW + MdegToCounts(AZ_TRAVEL_MAX_MDEG, AZ_RATIO) <= 16777215,
+              "AZ_TRAVEL would contain the azimuth encoder's wrap point (0 / 16777215)");
+static_assert(EL_ZERO_RAW >= 0 && EL_ZERO_RAW <= 4095 &&
+              EL_ZERO_RAW + MdegToCounts(EL_TRAVEL_MIN_MDEG, EL_RATIO) >= 0 &&
+              EL_ZERO_RAW + MdegToCounts(EL_TRAVEL_MAX_MDEG, EL_RATIO) <= 4095,
+              "EL_TRAVEL would contain the elevation encoder's wrap point (0 / 4095)");
+static_assert(AZ_LIMIT_MIN_MDEG <= AZ_TRAVEL_MIN_MDEG && AZ_LIMIT_MAX_MDEG >= AZ_TRAVEL_MAX_MDEG,
+              "AZ_LIMIT window must contain the map's azimuth travel");
+static_assert(AZ_ZERO_RAW + MdegToCounts(AZ_LIMIT_MIN_MDEG, AZ_RATIO) >= 0 &&
+              AZ_ZERO_RAW + MdegToCounts(AZ_LIMIT_MAX_MDEG, AZ_RATIO) <= 16777215,
+              "AZ_LIMIT window would contain the azimuth encoder's wrap point");
+static_assert(PITCH_SIGN == 1 || PITCH_SIGN == -1, "PITCH_SIGN must be +1 or -1");
+static_assert(PITCH_OFFSET_RAD > -6.2832 && PITCH_OFFSET_RAD < 6.2832,
+              "PITCH_OFFSET_RAD must be within +-2*pi");
+static_assert(GPIO_EL_SSI_DATA != GPIO_SSI_CLOCK && GPIO_EL_SSI_DATA != GPIO_SSI_DATA &&
+              GPIO_EL_SSI_DATA != GPIO_RELAY && GPIO_EL_SSI_DATA != GPIO_INHIBIT &&
+              GPIO_INHIBIT != GPIO_SSI_CLOCK && GPIO_INHIBIT != GPIO_SSI_DATA &&
+              GPIO_INHIBIT != GPIO_RELAY &&
+              (EL_SSI_SHARED_CLOCK ||
+               (GPIO_EL_SSI_CLOCK != GPIO_SSI_CLOCK && GPIO_EL_SSI_CLOCK != GPIO_SSI_DATA &&
+                GPIO_EL_SSI_CLOCK != GPIO_RELAY && GPIO_EL_SSI_CLOCK != GPIO_INHIBIT &&
+                GPIO_EL_SSI_CLOCK != GPIO_EL_SSI_DATA)),
+              "GPIO_INHIBIT/GPIO_EL_SSI_*: every zone pin must be distinct from the others");
+static_assert(GPIO_EL_SSI_DATA <= 27 && GPIO_EL_SSI_CLOCK <= 27 && GPIO_INHIBIT <= 27,
+              "GPIO_INHIBIT/GPIO_EL_SSI_*: header GPIOs are 0..27");
 
 } // namespace cfg
 } // namespace se

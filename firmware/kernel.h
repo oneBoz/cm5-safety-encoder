@@ -73,6 +73,8 @@ private:
     se::StatusServerTask *m_pStatus = nullptr;
     se::BitBangSsiPort *m_pSsi = nullptr;
     se::GpioRelay     *m_pRelay = nullptr;
+    se::BitBangSsiPort *m_pSsiEl = nullptr;   // zone build, separate elevation clock
+    se::GpioInhibit   *m_pInhibit = nullptr;  // zone build
     se::SafetyCore    *m_pSafety = nullptr;
     CSafetyCoreRunner *m_pRunner = nullptr;
 

@@ -74,6 +74,22 @@ class EventsTest(unittest.TestCase):
         ack = [e for e in r["events"] if e["kind"] == "ack"][0]
         self.assertEqual(ack["detail"], "tolerance 0.200000 rad pos=100000")
 
+    def test_zone_events(self):
+        """add-az-el-zone-inhibit 5.1: ZONE lines and the axis named on trips."""
+        self.write("00:00:00.96 kernel: boot id 257EF03A (4 hardware random words, 9 samples)\n"
+                   "00:00:01.00 safety: [    0.100000] ZONE inhibit az=+4.5 el=+2.5 cell=4,2\n"
+                   "00:00:01.10 safety: [    0.200000] ZONE clear az=+6.5 el=+2.5 cell=6,2\n"
+                   "00:00:01.20 safety: [    0.300000] TRIP encoder-fault on el pos=untrusted\n"
+                   "00:00:01.30 safety: [    0.400000] TRIP output-mismatch on inhibit output pos=1\n")
+        r = ev.read_events(BOOT, board_uptime_ms=1000, path=self.path)
+        got = [(e["kind"], e["title"], e["detail"]) for e in reversed(r["events"])]
+        self.assertEqual(got, [
+            ("zone", "Zone: inhibit", "az +4.5° · el +2.5° · cell 4,2"),
+            ("zone-clear", "Zone: clear", "az +6.5° · el +2.5° · cell 6,2"),
+            ("trip", "Trip: encoder-fault", "on el pos=untrusted"),
+            ("trip", "Trip: output-mismatch", "on inhibit output pos=1"),
+        ])
+
     def test_cycle_figures_from_status_line(self):
         self.write(REAL)
         r = ev.read_events(BOOT, path=self.path)

@@ -19,10 +19,13 @@ constexpr size_t XRSP_V2_SIZE = 96;         // version 2
 constexpr size_t XRSP_V2_HASHED_BYTES = 64; // v2: SHA-256 covers bytes 0..63
 constexpr size_t XRSP_V3_SIZE = 112;        // version 3
 constexpr size_t XRSP_V3_HASHED_BYTES = 80; // v3: SHA-256 covers bytes 0..79
-constexpr size_t XRSP_MAX_SIZE = XRSP_V3_SIZE;
+constexpr size_t XRSP_V4_SIZE = 156;        // version 4 (zone inhibit)
+constexpr size_t XRSP_V4_HASHED_BYTES = 124;// v4: SHA-256 covers bytes 0..123
+constexpr size_t XRSP_MAX_SIZE = XRSP_V4_SIZE;
 constexpr uint8_t STATUS_PROTOCOL_VERSION = 1;
 constexpr uint8_t STATUS_PROTOCOL_VERSION_2 = 2;
 constexpr uint8_t STATUS_PROTOCOL_VERSION_3 = 3;
+constexpr uint8_t STATUS_PROTOCOL_VERSION_4 = 4;
 
 enum class XreqResult { Ok, BadLength, BadMagic, BadVersion };
 
@@ -51,6 +54,8 @@ struct StatusLimits {
     uint32_t limitMax = (uint32_t)cfg::LIMIT_MAX;
     uint32_t tolMinUrad = cfg::CROSS_TOL_MIN_URAD;
     uint32_t tolMaxUrad = cfg::CROSS_TOL_MAX_URAD;
+    int32_t  azLimitMinMdeg = cfg::AZ_LIMIT_MIN_MDEG;   // version 4 only
+    int32_t  azLimitMaxMdeg = cfg::AZ_LIMIT_MAX_MDEG;
 };
 
 // Builds the 112-byte version 3 response: v2 bytes 0..63 (version 3), the
@@ -58,12 +63,29 @@ struct StatusLimits {
 void BuildXrspV3(const StatusSnapshot &s, uint32_t requestId, const char buildId[8],
                  const StatusExtras &x, const StatusLimits &lim, uint8_t out[XRSP_V3_SIZE]);
 
+// Builds the 156-byte version 4 response (add-az-el-zone-inhibit, design D8):
+// v3 bytes 0..79 (version 4), then the zone block, SHA-256 over bytes 0..123.
+//   80  u8  flags: 0x01 zone enabled, 0x02 elevation trusted,
+//               0x04 cell inside the map, 0x08 inhibit (output low)
+//   81  u8  cause (ZoneCause: 0 none, 1 zone, 2 position, 3 outside, 4 tripped)
+//   82  u16 cell column      84  u16 cell row      86  u16 reserved (0)
+//   88  i32 azimuth, mdeg    92  i32 elevation, mdeg
+//   96  u32 elevation raw position (last trusted)
+//   100 16 ASCII hex digits: the map hash (first 16 of its SHA-256)
+//   116 i32 azimuth window minimum, mdeg     120 i32 maximum, mdeg
+// A single-axis build answers version 4 too, with the zone block zero
+// except the window.
+void BuildXrspV4(const StatusSnapshot &s, uint32_t requestId, const char buildId[8],
+                 const StatusExtras &x, const StatusLimits &lim, uint8_t out[XRSP_V4_SIZE]);
+
 // Verifies bytes 44..75 == SHA-256(bytes 0..43) (what a frontend does).
 bool XrspHashValid(const uint8_t rsp[XRSP_SIZE]);
 // Verifies bytes 64..95 == SHA-256(bytes 0..63).
 bool XrspV2HashValid(const uint8_t rsp[XRSP_V2_SIZE]);
 // Verifies bytes 80..111 == SHA-256(bytes 0..79).
 bool XrspV3HashValid(const uint8_t rsp[XRSP_V3_SIZE]);
+// Verifies bytes 124..155 == SHA-256(bytes 0..123).
+bool XrspV4HashValid(const uint8_t rsp[XRSP_V4_SIZE]);
 
 // rad -> i32 micro-radians, rounded half away from zero, saturating.
 int32_t RadToMicroRad(double rad);
@@ -94,7 +116,7 @@ public:
 
     explicit StatusResponder(uint32_t maxRepliesPerWindow, const StatusLimits &limits = StatusLimits());
 
-    // Returns the length of the reply in out[] (76, 96 or 112), or 0 for no reply.
+    // Returns the length of the reply in out[] (76, 96, 112 or 156), or 0 for no reply.
     size_t Handle(const uint8_t *req, size_t len, const StatusSnapshot &snap, const char buildId[8],
                   const StatusExtras &extras, uint64_t nowUs, uint8_t out[XRSP_MAX_SIZE]);
 

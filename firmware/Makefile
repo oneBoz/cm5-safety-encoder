@@ -7,7 +7,7 @@ OBJS = main.o kernel.o diag_psci.o safety_core.o hal_circle.o zmq_sub.o status_s
        $(CORE)/sha256.o $(CORE)/hmac_sha256.o $(CORE)/json_lite.o $(CORE)/ext_message.o $(CORE)/zmtp_codec.o \
        $(CORE)/status_codec.o $(CORE)/types.o $(CORE)/ssi_frame.o $(CORE)/encoder_monitor.o \
        $(CORE)/ext_channel.o $(CORE)/cross_check.o $(CORE)/limit_monitor.o \
-       $(CORE)/supervisor.o $(CORE)/monitor.o $(CORE)/text.o
+       $(CORE)/supervisor.o $(CORE)/monitor.o $(CORE)/text.o $(CORE)/zone.o
 
 LIBS = $(CIRCLEHOME)/lib/usb/libusb.a \
        $(CIRCLEHOME)/lib/input/libinput.a \
@@ -56,6 +56,11 @@ DEFINE += -DCFG_BENCH_EXT_ON_FRONTEND
 endif
 ifneq ($(filter poll,$(DIAG)),)
 DEFINE += -DSE_DIAG_POLLED_SERIAL
+endif
+# Two-axis zone inhibit (openspec add-az-el-zone-inhibit, core/config.h):
+#   make ZONE=1
+ifeq ($(ZONE),1)
+DEFINE += -DCFG_ZONE_INHIBIT=1
 endif
 # Bench test position (notification only, core/config.h):
 #   make TEST_POS=3000 [TEST_POS_HYST=16]

@@ -108,7 +108,7 @@ TEST(xrsp_v2_still_matches_golden) {
     CHECK(HexOf(r, sizeof r) == g);
 }
 
-TEST(responder_versions_1_2_3_and_4_rejected) {
+TEST(responder_versions_1_2_3_and_5_rejected) {
     se::StatusResponder resp(100);
     uint8_t req[12], out[se::XRSP_MAX_SIZE];
     for (uint8_t v = 1; v <= 3; v++) {
@@ -119,7 +119,7 @@ TEST(responder_versions_1_2_3_and_4_rejected) {
         CHECK_EQ(Get32(&out[8]), 100u + v);
     }
     CHECK(se::XrspV3HashValid(out));
-    se::BuildXreq(7, req, 4);
+    se::BuildXreq(7, req, 5);     // version 4 exists since add-az-el-zone-inhibit
     CHECK_EQ(resp.Handle(req, 12, GoldenSnap(), kBuild, kExtras, 9000, out), 0u);
     CHECK_EQ(resp.malformed, 1u);
 }

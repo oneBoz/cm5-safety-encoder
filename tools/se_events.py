@@ -62,6 +62,11 @@ PATTERNS = [
      lambda m: f"Position back at or below {m.group(1)}", lambda m: f"position {m.group(2)}"),
     (re.compile(r"^encoder fault declared \((\S+)\)(.*)$"), "encoder",
      lambda m: f"Encoder fault: {m.group(1)}", lambda m: _rest(m.group(2))),
+    # zone inhibit (openspec add-az-el-zone-inhibit)
+    (re.compile(r"^ZONE inhibit az=(\S+) el=(\S+) cell=(\d+,\d+)$"), "zone",
+     lambda m: "Zone: inhibit", lambda m: f"az {m.group(1)}° · el {m.group(2)}° · cell {m.group(3)}"),
+    (re.compile(r"^ZONE clear az=(\S+) el=(\S+) cell=(\d+,\d+)$"), "zone-clear",
+     lambda m: "Zone: clear", lambda m: f"az {m.group(1)}° · el {m.group(2)}° · cell {m.group(3)}"),
 ]
 
 
@@ -92,11 +97,15 @@ def _read_tail(path, nbytes):
 STATUS_RE = re.compile(
     r"^STATUS (?:running|tripped: (\S+)) pos=(\d+|untrusted)"
     r"(?: yaw=([+-]\d+\.\d+) pitch=([+-]\d+\.\d+)| ext=(\S+))"
-    r" ssi_bad=(\d+) ext_rej=(\d+) cyc_max=(\d+)us gap_max=(\d+)us tol=(\d+\.\d+)$")
+    r" ssi_bad=(\d+) ext_rej=(\d+) cyc_max=(\d+)us gap_max=(\d+)us tol=(\d+\.\d+)"
+    # zone build only (openspec add-az-el-zone-inhibit, design D8)
+    r"(?: az=([+-]\d+\.\d|untrusted) el=([+-]\d+\.\d|untrusted) cell=(\d+,\d+|none)"
+    r" inhibit=([01]) cause=(\S+) map=([0-9a-f]{16}))?$")
 BUILD_RE = re.compile(r"^safety-encoder (\S+), built ")
 WINDOW_RE = re.compile(r"^window \[(\d+), (\d+)\] counts, cross tolerance \d+ urad "
                        r"\(runtime bounds \[(\d+), (\d+)\]\)")
 TOL_GEN_RE = re.compile(r"^TOL .*\(gen (\d+)\)")
+ZONE_CFG_RE = re.compile(r"^zone inhibit: .* az window \[(-?\d+), (-?\d+)\] mdeg")
 
 
 def read_serial_status(path=DEFAULT_LOG, tail_bytes=TAIL_BYTES):
@@ -112,8 +121,8 @@ def read_serial_status(path=DEFAULT_LOG, tail_bytes=TAIL_BYTES):
         lines = _read_tail(path, tail_bytes)
     except OSError:
         return None
-    build = window = None          # seen since the last boot id line (they precede it)
-    boot = boot_build = boot_window = None
+    build = window = zwin = None   # seen since the last boot id line (they precede it)
+    boot = boot_build = boot_window = boot_zwin = None
     status = None
     gen = 0
     for line in lines:
@@ -130,10 +139,14 @@ def read_serial_status(path=DEFAULT_LOG, tail_bytes=TAIL_BYTES):
             if w:
                 window = tuple(int(x) for x in w.groups())
                 continue
+            z = ZONE_CFG_RE.match(msg)
+            if z:
+                zwin = (int(z.group(1)), int(z.group(2)))
+                continue
             b = BOOT_RE.match(msg)
             if b:
-                boot, boot_build, boot_window = b.group(1), build, window
-                build = window = None
+                boot, boot_build, boot_window, boot_zwin = b.group(1), build, window, zwin
+                build = window = zwin = None
                 status, gen = None, 0
             continue
         if source != "safety" or boot is None:
@@ -151,7 +164,8 @@ def read_serial_status(path=DEFAULT_LOG, tail_bytes=TAIL_BYTES):
             status = (board_s, s.groups())
     if status is None:
         return None
-    board_s, (reason, pos, yaw, pitch, ext, ssi_bad, ext_rej, _cyc, _gap, tol) = status
+    board_s, (reason, pos, yaw, pitch, ext, ssi_bad, ext_rej, _cyc, _gap, tol,
+              z_az, z_el, z_cell, z_inh, z_cause, z_map) = status
     trusted = pos != "untrusted"
     ext_valid = ext is None
     r = dict(version="serial", source="serial", state="tripped" if reason else "running",
@@ -167,6 +181,16 @@ def read_serial_status(path=DEFAULT_LOG, tail_bytes=TAIL_BYTES):
         lmin, lmax, tmin, tmax = boot_window
         r["limits"] = dict(min=lmin, max=lmax)
         r["tol_bounds"] = dict(min=tmin / 1e6, max=tmax / 1e6)
+    r["zone"] = None
+    if z_inh is not None:
+        r["zone"] = dict(
+            el_trusted=z_el != "untrusted",
+            cell=[int(v) for v in z_cell.split(",")] if z_cell != "none" else None,
+            inhibit=z_inh == "1", cause=z_cause,
+            az_deg=float(z_az) if z_az != "untrusted" else None,
+            el_deg=float(z_el) if z_el != "untrusted" else None,
+            el_position=None, map_sha=z_map,
+            az_window=dict(min=boot_zwin[0] / 1000, max=boot_zwin[1] / 1000) if boot_zwin else None)
     return r
 
 

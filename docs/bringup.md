@@ -52,6 +52,30 @@ GPIO17 cannot drive a relay coil directly: use a transistor/MOSFET driver or
 a relay module with a logic input. Before the first `ack`, the pin is never
 an output-high (the output latch is forced low before the pin is enabled).
 
+### Elevation encoder and inhibit output (zone build only, `make ZONE=1`)
+
+Only for the two-axis zone inhibit (openspec add-az-el-zone-inhibit; zone
+files in [zones.md](zones.md)). The azimuth encoder above is unchanged; the
+singleturn elevation encoder goes through a **second MAX3490/V0040** (one
+chip has one driver and one receiver). Diagram and wire list:
+[wiring.html](wiring.html#zone).
+
+| Signal | CM5 header | Notes (`core/config.h`) |
+|---|---|---|
+| Elevation SSI data | GPIO10, pin 19 | 2nd MAX3490 RO ← A/B, 120 Ω across A/B (`GPIO_EL_SSI_DATA`) |
+| Elevation SSI clock | GPIO5, pin 29 | 2nd MAX3490 DI → Y/Z (`GPIO_EL_SSI_CLOCK`); only with `CFG_EL_SSI_SHARED_CLOCK 0` (the default). With `1` the 2nd DI is fed from GPIO11, pin 23, and both encoders are read in one 25-clock burst: only if the elevation encoder sends the same 25-bit frame |
+| 2nd MAX3490 supply | pin 17, 3.3 V; GND rail | never 5 V |
+| Elevation encoder supply | pin 2, 5 V; 0 V to the GND rail | two encoders draw up to about 360 mA from the 5 V rail |
+| Inhibit output | GPIO27, pin 13 (placeholder, `GPIO_INHIBIT`) | High = allowed, low = inhibit. **10 kΩ from the driver input to GND**; read back every cycle |
+
+- The pull-down keeps the inhibit low while the CM5 boots, crashes or halts,
+  and under a `ZONE=0` image, which never drives GPIO27. So a board with
+  the inhibit wired but running a normal build always inhibits.
+- A readback that differs from the command trips
+  `output-mismatch on inhibit output` and forces relay and inhibit low.
+- An unplugged elevation encoder trips `encoder-fault on el` within 3 ms;
+  the inhibit goes low at once (cause `position`).
+
 ## 2. Networks
 
 | Network | CM5 interface | CM5 IP | Peer |
@@ -268,6 +292,42 @@ Procedure (Mac on the frontend network):
 4. Check with `tools/se_tol.py get --verified`, write the final value into
    `CROSS_TOL_RAD`, redeploy.
 
+### 7.2 Zone build (`make ZONE=1`): zeros, elevation sweep, timing
+
+Before the inhibit output is relied on. The `STATUS` line of a zone build ends
+with `az=… el=… cell=c,r inhibit=0|1 cause=… map=…`, so no tool is needed.
+
+1. **Zero calibration at two landmarks.** Point the mount at a landmark of
+   known azimuth and elevation (true `az_t`, `el_t`). Read `az=` and `el=` in
+   `STATUS` (shown `az_s`, `el_s`). Correct each zero in `core/config.h`:
+
+   `CFG_AZ_ZERO_RAW_new = CFG_AZ_ZERO_RAW_old + round((az_s − az_t) × 4096 × CFG_AZ_RATIO / 360)`
+
+   and the same for `CFG_EL_ZERO_RAW` with `el`. Rebuild with
+   `make ZONE=1`, flash, and check that the landmark now reads within 0.2°.
+   Then point at a **second** landmark far from the first, at least 90° away in
+   azimuth: it must read within 0.5° as well, well inside the zone margin
+   (`margin_deg` in `zones/az_el.json`, 2°). If it is out by the
+   distance between the landmarks with the sign reversed, the encoder counts
+   the other way: set its counting direction with the V/R input (datasheet
+   t155421) and start again. The build refuses zeros that put the encoder's
+   wrap point inside the travel (`config.h` static_assert naming `AZ_TRAVEL`
+   or `EL_TRAVEL`).
+2. **Elevation sweep with no jump.** Move slowly from 0° to 90° elevation and
+   back. `el=` must change steadily, with no jump of hundreds of degrees, no
+   `encoder-fault on el`, and `ssi_bad` must not climb. A jump means the
+   encoder's wrap point is inside the travel: turn the encoder on its shaft
+   (or move the zero) so that 0–90° lies within one turn, and redo step 1.
+3. **Timing (design D3).** Leave the board running for 10 minutes and read
+   `cyc_max` in `STATUS`: it must stay ≤ 500 µs (expected ≈ 335 µs with a
+   separate clock, ≈ 175 µs shared). Record the figure in the change's
+   design.md D3 (task 7.1).
+4. **Inhibit pin.** With a meter or an LED on the driver input: low at power-up
+   and while tripped; high when running and pointing in an allowed cell; low
+   within one cycle of entering a zone (`ZONE inhibit …` in the log), high
+   again only after leaving the orange band shown in the operator console
+   (`ZONE clear …`).
+
 ### Known limitation: whole-turn blind spot
 Yaw carries no turn count, so only the angle **within one revolution** is
 cross-checked. An SSI position that is off by exactly a whole number of
@@ -357,6 +417,43 @@ key. The page's pill reads `Serial log · 1 Hz`. Compared with the normal mode:
 - *Board not responding* appears when no new `STATUS` line has arrived for
   2.5 s, or the log has stopped growing.
 
+**Zone map panel** (only for a `make ZONE=1` build; openspec
+add-az-el-zone-inhibit). The page shows it when the board's status carries the
+zone block (status v4), under the banner:
+
+```sh
+# without the board: the fake board in zone mode, pointing at az -200, el +40 (an allowed cell)
+make -C tests fake-board
+tests/build/fake_board --port 15002 --mode running --zone -200 40 --log tests/build/fake-serial.log
+tools/se_bridge.py --board-host 127.0.0.1 --board-port 15002 --log tests/build/fake-serial.log
+#   fake board stdin, as well as the commands above:
+#   az 0 | el 40     slew there at 50 deg/s (az 0, el 40 is inside the example zone)
+#   elbad 1 | elbad 0   unplug / plug back the elevation encoder
+# a zone file other than zones/az_el.json:
+tools/se_bridge.py --zones path/to/zones.json ...
+```
+
+| Part | Content |
+|---|---|
+| Inhibit box | **ALLOWED** or **INHIBIT**, with the cause, exactly as the board reports it: `zone`, `position` (azimuth or elevation not known), `outside` (pointing outside the map), `tripped`. The page never works the inhibit out itself |
+| Azimuth, elevation, cell | The board's angles in degrees and its map cell (column, row); "untrusted" while an encoder is not trusted |
+| Map | The cells from the zone file at 1° (red: inhibit cells including the margin; faint orange: the band the mount must leave before the inhibit clears), the zone polygons as drawn, and a blue cursor at the board's azimuth and elevation with its cell outlined |
+| Map row | Grid size and both hashes: the zone file's (computed by `tools/zone_map.py`, as the firmware build does) and the board's |
+| Azimuth window, elevation trusted | The board's azimuth window in degrees (this replaces the count window, so the Position card shows no gauge), and whether the elevation encoder is trusted |
+
+- **Hash mismatch:** if the zone file's hash differs from the board's, a red
+  warning names both hashes and the zones are dimmed and marked "Not the
+  board's map". The board inhibits by its own built-in map; regenerate
+  `firmware/zone_map.h` and reflash ([zones.md](zones.md)), or check out the
+  zone file the board was built from.
+- **Stale:** when the board's status has not changed for more than 2.5 s (or
+  the page shows *Board not responding*), the box and cursor turn grey and
+  read "stale": the last reported state, not the current one.
+- **Zone file missing:** the panel says `zone file not found: <path>` and
+  shows only the board's angles and inhibit state, with no map.
+- **Read-only:** `GET /api/zones` is the only zone endpoint; nothing on the
+  page or the bridge can change the zones or the inhibit output.
+
 ![Operator console, running](img/console-running-light.png)
 
 What each section shows (all from the board, refreshed 10 times a second):
@@ -369,7 +466,7 @@ What each section shows (all from the board, refreshed 10 times a second):
 | External encoder | Yaw, pitch, channel valid or not, rejected messages |
 | Cross-check | Distance, active tolerance and generation, margin (red when negative), 60 s chart with tripped time shaded |
 | Tolerance | Active value, new value with −/+ (0.005 rad), Apply, the bounds reported by the firmware, a line saying what the board will do with the value |
-| Events | Newest 50 events of the current boot from the serial log: trips, further faults, acknowledgements, tolerance changes and refusals, channel changes |
+| Events | Newest 50 events of the current boot from the serial log: trips, further faults, acknowledgements, tolerance changes and refusals, channel changes; in a zone build also zone inhibit and clear, and trips name the axis (`on az`, `on el`, `on inhibit output`) |
 | Diagnostics | Worst cycle and largest gap (from the log's STATUS line), set requests not applied, round trip, hash check |
 
 Rules the page follows:
@@ -387,7 +484,8 @@ Rules the page follows:
   says why it is empty: log missing, log not updating for 10 s (is
   `serialmon.py` running?), log from another boot, or no boot id yet.
 - Older firmware without status v3: the gauge says "Limits unavailable"; the
-  rest works on status v2.
+  rest works on status v2. The bridge asks for v4 first, then v3, then v2,
+  and retries the newer versions every 10 s.
 
 Checks: `python3 tests/tools/browser_check.py OUTDIR` drives the page in
 headless Chrome against the fake board (31 checks, screenshots);

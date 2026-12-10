@@ -102,7 +102,8 @@
   .k-ack .eicon { background: var(--igreen); }
   .k-ack-refused .eicon, .k-tolerance-refused .eicon { background: var(--iorange); }
   .k-tolerance .eicon, .k-position-back .eicon { background: var(--iblue); }
-  .k-position .eicon { background: var(--iorange); }
+  .k-position .eicon, .k-zone .eicon { background: var(--iorange); }
+  .k-zone-clear .eicon { background: var(--iblue); }
   .etext { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
   .etime { font-size: 13px; color: var(--label2); font-variant-numeric: tabular-nums; flex: 0 0 auto; }
   .empty { padding: 14px 16px; color: var(--label2); }
@@ -117,6 +118,33 @@
   dialog button { height: 44px; width: 100%; border-radius: 10px; border: 0; font-size: 15px; font-weight: 600; cursor: pointer; }
   .destructive { color: #FFFFFF; background: var(--ired); }
   .cancel { background: var(--fill); color: var(--label); }
+  /* Zone map panel (openspec add-az-el-zone-inhibit, design D9) */
+  .ztop { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: center; }
+  .zbox { display: flex; align-items: center; gap: 12px; min-width: 220px; padding: 10px 16px 10px 10px; border-radius: 12px; background: var(--fill); }
+  .zbox .bicon { width: 40px; height: 40px; border-radius: 20px; background: var(--igreen); }
+  .zbox.inh .bicon { background: var(--ired); }
+  .zbox.stale .bicon { background: var(--igray); }
+  .zstate { font-size: 22px; line-height: 28px; font-weight: 700; color: var(--green); }
+  .zbox.inh .zstate { color: var(--red); }
+  .zbox.stale .zstate, .zstale .zv { color: var(--label2); }
+  .ztop .stats { flex: 1 1 360px; }
+  .zwarn { margin: 0 16px 12px; padding: 10px 12px; border-radius: 10px; color: var(--red); background: var(--fill); font-weight: 600; overflow-wrap: anywhere; }
+  .zwarn code { font-weight: 400; }
+  .zmsg { padding: 0 16px 16px; color: var(--label2); }
+  #zmap { width: 100%; height: auto; display: block; }
+  #zmap text { font: 11px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; fill: var(--label2); }
+  #zmap .zgrid { stroke: var(--grid); stroke-width: 1; }
+  #zmap .zframe { fill: none; stroke: var(--sep); stroke-width: 1; }
+  #zmap .zenter { fill: var(--red); opacity: .32; }
+  #zmap .zexit { fill: var(--orange); opacity: .14; }
+  #zmap .zpoly { fill: none; stroke: var(--red); stroke-width: 1.6; stroke-linejoin: round; }
+  #zmap .dim { opacity: .3; }
+  #zmap .zcell { fill: none; stroke: var(--label); stroke-width: 1.5; }
+  #zmap .zcur { fill: none; stroke: var(--blue); stroke-width: 2.5; }
+  #zmap .zcross { stroke: var(--blue); stroke-width: 1; stroke-dasharray: 3 3; }
+  #zmap.stale .zcur, #zmap.stale .zcell { stroke: var(--gray); }
+  #zmap.stale .zcross { stroke: var(--gray); }
+  #zmap .znote { font-weight: 600; fill: var(--red); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 </style>
 </head>
@@ -145,6 +173,42 @@
       <dt>Relay</dt><dt>Since</dt>
       <dd id="relay">—</dd><dd class="num" id="since">—</dd>
     </dl>
+  </section>
+
+  <section class="group" id="zsec" aria-labelledby="zone-h" hidden>
+    <h3 class="gh" id="zone-h">Zone map · azimuth × elevation</h3>
+    <div class="card">
+      <div class="pad ztop">
+        <div class="zbox" id="zbox" role="status" aria-live="polite">
+          <div class="bicon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#FFF" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path id="zglyph" d="M8 12.5l3 3 5-6"/></svg></div>
+          <div style="display:flex;flex-direction:column">
+            <span class="cap">Inhibit output · as the board reports it</span>
+            <span class="zstate" id="zstate">—</span>
+            <span class="cap" id="zcause">—</span>
+          </div>
+        </div>
+        <div class="stats" id="zstats">
+          <div class="stat"><span class="cap">Azimuth</span><span class="big zv" id="zaz">—</span></div>
+          <div class="stat"><span class="cap">Elevation</span><span class="big zv" id="zel">—</span></div>
+          <div class="stat"><span class="cap">Cell (column, row)</span><span class="big zv" id="zcellv">—</span></div>
+        </div>
+      </div>
+      <p class="zwarn" id="zwarn" role="alert" hidden></p>
+      <div style="padding:0 16px 12px" id="zmapwrap">
+        <svg id="zmap" role="img" aria-label="Zone map"></svg>
+        <div class="legend cap" style="margin-top:6px">
+          <span><span style="display:inline-block;width:14px;height:10px;border-radius:2px;background:var(--red);opacity:.32" aria-hidden="true"></span>Inhibit cells (zone and margin)</span>
+          <span><span style="display:inline-block;width:14px;height:10px;border-radius:2px;background:var(--orange);opacity:.3" aria-hidden="true"></span>Clears only outside this band</span>
+          <span><svg width="18" height="10" aria-hidden="true"><rect x="1" y="1" width="16" height="8" fill="none" stroke="var(--red)" stroke-width="1.6"/></svg>Zone as drawn</span>
+          <span><svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="var(--blue)" stroke-width="2.5"/></svg>Pointing</span>
+        </div>
+      </div>
+      <p class="zmsg" id="zmsg" hidden></p>
+      <div class="row"><span>Map</span><span class="val" id="zmapinfo">—</span></div>
+      <div class="row"><span>Azimuth window</span><span class="val" id="zwin">—</span></div>
+      <div class="row"><span>Elevation encoder trusted</span><span class="val" id="zeltr">—</span></div>
+    </div>
+    <p class="foot">Zones are drawn from the repository's zone file. The inhibit state is the board's own decision; this page does not compute it and cannot change the zones or the output.</p>
   </section>
 
   <div class="two">
@@ -267,6 +331,9 @@
   // (measured on the board at 1.8 s: 1.98 s, too close).
   var OFFLINE_MS = 1500, WINDOW_MS = 60000;
   var st = null, lastOk = 0, statusBusy = false, applying = false, hist = [], evData = null, rttMs = null;
+  // zone panel: the zone file as the bridge serves it, and when the board's
+  // status last changed (its uptime moved); stale after ZONE_STALE_MS.
+  var ZONE_STALE_MS = 2500, zones = null, zonesErr = null, zonesBusy = false, zoneKey = null, zoneFreshAt = 0, zoneDrawn = null;
 
   function fix(x, n) { return (x === null || x === undefined || isNaN(x)) ? "—" : x.toFixed(n); }
   function grp(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
@@ -328,7 +395,8 @@
     set("since", ev && ev.time ? hms(ev.time) : "—");
 
     // position
-    var lim = on ? s.limits : null;
+    // zone build: the window is in azimuth degrees (shown on the zone map), not counts
+    var lim = on && !s.zone ? s.limits : null;
     var trusted = on && s.ssi_trusted;
     set("pos", !on ? "—" : trusted ? grp(s.ssi_position) : "untrusted");
     if (lim) {
@@ -343,7 +411,7 @@
                                                     : "Position untrusted, travel window " + lim.min + " to " + lim.max);
     } else {
       $("gwin").hidden = true; $("gmark").hidden = true;
-      set("lmin", "Min —"); set("lmax", "Max —"); set("lmid", on ? "Limits unavailable" : "Travel window");
+      set("lmin", "Min —"); set("lmax", "Max —"); set("lmid", on && s.zone ? "Azimuth window: see the zone map" : on ? "Limits unavailable" : "Travel window");
       $("gauge").setAttribute("aria-label", "Travel window unavailable");
     }
     set("theta", trusted ? fix((s.ssi_position % 4096) * 2 * Math.PI / 4096, 4) + " rad" : "—");
@@ -383,6 +451,134 @@
     set("notapplied", on ? grp(s.set_not_applied) : "—");
     set("rtt", on && rttMs !== null ? rttMs.toFixed(1) + " ms" : on ? "—" : "Timed out");
     set("integrity", on ? "SHA-256 valid on every displayed reply" : "—");
+    renderZone(on);
+  }
+
+  // ---------------------------------------------------------------- zone map
+  var SVGNS = "http://www.w3.org/2000/svg";
+  var ZW = 1000, ZL = 46, ZR = 10, ZT = 10, ZB = 24, ZCH = 3;     // viewBox layout; cell height 3 units
+  function zgeom(z) {
+    var pw = ZW - ZL - ZR, ph = z.rows * ZCH;
+    var azMin = z.az_min_mdeg / 1000, elMin = z.el_min_mdeg / 1000, cell = z.cell_mdeg / 1000;
+    return {
+      pw: pw, ph: ph, cw: pw / z.cols,
+      X: function (az) { return ZL + (az - azMin) / (cell * z.cols) * pw; },
+      Y: function (el) { return ZT + ph - (el - elMin) / (cell * z.rows) * ph; },
+      azMin: azMin, elMin: elMin, azMax: azMin + cell * z.cols, elMax: elMin + cell * z.rows, cell: cell
+    };
+  }
+  function el(tag, attrs, parent) {
+    var e = document.createElementNS(SVGNS, tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  // Rows of "0"/"1" as one path of runs (row 0 = lowest elevation).
+  function runs(rows, g, skip) {
+    var d = [];
+    rows.forEach(function (row, r) {
+      var y = (ZT + g.ph - (r + 1) * ZCH).toFixed(2), c = 0;
+      while (c < row.length) {
+        if (row[c] === "1" && !(skip && skip[r][c] === "1")) {
+          var c0 = c;
+          while (c < row.length && row[c] === "1" && !(skip && skip[r][c] === "1")) c++;
+          d.push("M" + (ZL + c0 * g.cw).toFixed(2) + " " + y + "h" + ((c - c0) * g.cw).toFixed(2) + "v" + ZCH + "h-" + ((c - c0) * g.cw).toFixed(2) + "z");
+        } else c++;
+      }
+    });
+    return d.join("");
+  }
+  function drawZoneMap(z) {
+    var svg = $("zmap"), g = zgeom(z);
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    svg.setAttribute("viewBox", "0 0 " + ZW + " " + (ZT + g.ph + ZB));
+    var azStep = (g.azMax - g.azMin) > 180 ? 30 : 10, elStep = 15, a, e;
+    for (a = Math.ceil(g.azMin / azStep) * azStep; a <= g.azMax + 1e-9; a += azStep) {
+      el("line", { "class": "zgrid", x1: g.X(a), x2: g.X(a), y1: ZT, y2: ZT + g.ph }, svg);
+      if ((a / azStep) % 2 === 0 || azStep === 10) el("text", { x: g.X(a), y: ZT + g.ph + 16, "text-anchor": "middle" }, svg).textContent = a + "°";
+    }
+    for (e = Math.ceil(g.elMin / elStep) * elStep; e <= g.elMax + 1e-9; e += elStep) {
+      el("line", { "class": "zgrid", x1: ZL, x2: ZL + g.pw, y1: g.Y(e), y2: g.Y(e) }, svg);
+      el("text", { x: ZL - 6, y: g.Y(e) + 4, "text-anchor": "end" }, svg).textContent = e + "°";
+    }
+    var zg = el("g", { id: "zzones" }, svg);
+    el("path", { "class": "zexit", d: runs(z.exit, g, z.enter) }, zg);
+    el("path", { "class": "zenter", d: runs(z.enter, g) }, zg);
+    z.polygons.forEach(function (p) {
+      var pts = p.points.map(function (q) { return g.X(q[0]).toFixed(1) + "," + g.Y(q[1]).toFixed(1); }).join(" ");
+      el("polygon", { "class": "zpoly", points: pts }, zg).appendChild(el("title", {})).textContent = p.name || "zone";
+    });
+    el("rect", { "class": "zframe", x: ZL, y: ZT, width: g.pw, height: g.ph }, svg);
+    el("text", { id: "znote", "class": "znote", x: ZL + 8, y: ZT + 16 }, svg);
+    el("rect", { id: "zcellr", "class": "zcell", width: g.cw, height: ZCH, visibility: "hidden" }, svg);
+    el("line", { id: "zcx", "class": "zcross", y1: ZT, y2: ZT + g.ph, visibility: "hidden" }, svg);
+    el("line", { id: "zcy", "class": "zcross", x1: ZL, x2: ZL + g.pw, visibility: "hidden" }, svg);
+    el("circle", { id: "zcur", "class": "zcur", r: 7, visibility: "hidden" }, svg);
+    zoneDrawn = z;
+  }
+  function vis(id, show) { var n = $(id); if (n) n.setAttribute("visibility", show ? "visible" : "hidden"); }
+
+  function renderZone(on) {
+    var s = st, zs = s && s.zone;
+    if (!zs) { $("zsec").hidden = true; return; }     // single-axis build, or no status yet
+    $("zsec").hidden = false;
+    var stale = !on || Date.now() - zoneFreshAt > ZONE_STALE_MS;
+    // position known: azimuth and elevation trusted (serial lines give null angles otherwise)
+    var known = s.ssi_trusted && zs.el_trusted && zs.az_deg !== null && zs.el_deg !== null;
+
+    var box = $("zbox");
+    box.className = "zbox" + (stale ? " stale" : zs.inhibit ? " inh" : "");
+    set("zstate", (zs.inhibit ? "INHIBIT" : "ALLOWED") + (stale ? " · stale" : ""));
+    set("zcause", stale ? "No fresh status for over 2.5 s: last reported state, not current"
+      : zs.inhibit ? "Cause: " + zs.cause : "Pointing outside every zone");
+    $("zglyph").setAttribute("d", zs.inhibit ? "M8.5 8.5l7 7M15.5 8.5l-7 7" : "M8 12.5l3 3 5-6");
+    $("zstats").className = "stats" + (stale ? " zstale" : "");
+    set("zaz", zs.az_deg === null ? "untrusted" : signed(zs.az_deg, 1) + "°");
+    set("zel", zs.el_deg === null || !zs.el_trusted ? "untrusted" : signed(zs.el_deg, 1) + "°");
+    set("zcellv", zs.cell ? zs.cell[0] + ", " + zs.cell[1] : known ? "outside map" : "—");
+    set("zwin", zs.az_window ? signed(zs.az_window.min, 1) + "° to " + signed(zs.az_window.max, 1) + "°" : "—");
+    set("zeltr", zs.el_trusted ? "Yes" : "No");
+
+    // the zone file: drawn when the bridge could read it
+    var mismatch = !!(zones && zs.map_sha && zones.sha !== zs.map_sha);
+    $("zmapwrap").hidden = !zones;
+    $("zmsg").hidden = !!zones;
+    if (!zones) set("zmsg", zonesErr ? zonesErr + ". Only the board's reported position and inhibit state are shown." : "Loading the zone file…");
+    set("zmapinfo", zones ? zones.cols + " × " + zones.rows + " cells at " + (zones.cell_mdeg / 1000) + "° · file " + zones.sha + " · board " + zs.map_sha
+                          : "board " + zs.map_sha);
+    $("zwarn").hidden = !mismatch;
+    if (mismatch) $("zwarn").textContent = "Map hash mismatch: the zone file is " + zones.sha + ", the board runs " + zs.map_sha +
+      ". The zones drawn here are not the board's map; the board inhibits by its own map. Regenerate and reflash, or check out the zone file the board was built from.";
+    if (!zones) return;
+    if (zoneDrawn !== zones) drawZoneMap(zones);
+    var g = zgeom(zones);
+    $("zzones").setAttribute("class", mismatch ? "dim" : "");
+    set("znote", mismatch ? "Not the board's map" : "");
+    $("zmap").setAttribute("class", stale ? "stale" : "");
+    var inMap = known && zs.az_deg >= g.azMin && zs.az_deg <= g.azMax && zs.el_deg >= g.elMin && zs.el_deg <= g.elMax;
+    if (inMap) {
+      var x = g.X(zs.az_deg), y = g.Y(zs.el_deg);
+      $("zcur").setAttribute("cx", x); $("zcur").setAttribute("cy", y);
+      $("zcx").setAttribute("x1", x); $("zcx").setAttribute("x2", x);
+      $("zcy").setAttribute("y1", y); $("zcy").setAttribute("y2", y);
+    }
+    ["zcur", "zcx", "zcy"].forEach(function (id) { vis(id, inMap); });
+    if (zs.cell && zs.cell[0] < zones.cols && zs.cell[1] < zones.rows) {      // the board's cell
+      $("zcellr").setAttribute("x", ZL + zs.cell[0] * g.cw);
+      $("zcellr").setAttribute("y", ZT + g.ph - (zs.cell[1] + 1) * ZCH);
+      vis("zcellr", true);
+    } else vis("zcellr", false);
+    $("zmap").setAttribute("aria-label", "Zone map. " + (stale ? "Stale. " : "") +
+      (inMap ? "Pointing at azimuth " + zs.az_deg.toFixed(1) + ", elevation " + zs.el_deg.toFixed(1) + " degrees. " : "Position not known. ") +
+      (zs.inhibit ? "Inhibit, cause " + zs.cause + "." : "Allowed."));
+  }
+
+  function pollZones() {
+    if (!token || zonesBusy || !(st && st.zone)) return;
+    zonesBusy = true;
+    api("GET", "/api/zones").then(function (z) { zones = z; zonesErr = null; })
+      .catch(function (e) { zones = null; zonesErr = e.message; })
+      .then(function () { zonesBusy = false; render(); });
   }
 
   function hex8(n) { return ("00000000" + (n >>> 0).toString(16).toUpperCase()).slice(-8); }
@@ -449,6 +645,9 @@
     var t0 = performance.now();
     api("GET", "/api/status").then(function (s) {
       st = s; lastOk = Date.now(); rttMs = performance.now() - t0;
+      var key = s.boot_id + ":" + s.uptime_ms;
+      if (key !== zoneKey) { zoneKey = key; zoneFreshAt = Date.now(); }
+      if (s.zone && !zones && !zonesErr) pollZones();
     }).catch(function () { /* counts as no reply; see online() */ }).then(function () {
       statusBusy = false;
       var on = online();
@@ -470,7 +669,8 @@
     ack: "M6 12.5l4 4 8-9", "ack-refused": "M12 6v7M12 17v.01", "ack-ignored": "M7 12h10",
     tolerance: "M5 8h14M5 16h14M9 5v6M15 13v6", "tolerance-refused": "M6 18L18 6",
     channel: "M4 9h14l-3-3M20 15H6l3 3",
-    position: "M12 18V6M7 11l5-5 5 5", "position-back": "M12 6v12M7 13l5 5 5-5"
+    position: "M12 18V6M7 11l5-5 5 5", "position-back": "M12 6v12M7 13l5 5 5-5",
+    zone: "M12 5a7 7 0 1 0 .01 0M7 7l10 10", "zone-clear": "M6 12.5l4 4 8-9"
   };
   function renderEvents(msg) {
     var ol = $("events");
@@ -566,6 +766,7 @@
   pollStatus(); pollEvents();
   setInterval(pollStatus, 100);
   setInterval(pollEvents, 1000);
+  setInterval(pollZones, 5000);      // picks up an edited zone file
   requestAnimationFrame(draw);
 })();
 </script>

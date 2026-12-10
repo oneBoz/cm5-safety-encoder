@@ -2,6 +2,7 @@
 #ifndef SE_HAL_CIRCLE_H
 #define SE_HAL_CIRCLE_H
 
+#include "core/config.h"
 #include "core/hal.h"
 #include <circle/bcmwatchdog.h>
 #include <circle/gpiopin.h>
@@ -15,7 +16,8 @@ void GpioRawSet(unsigned pin);
 void GpioRawClear(unsigned pin);
 unsigned GpioRawRead(unsigned pin);
 
-// Drives the relay GPIO low without any Circle object (panic handler).
+// Drives the relay GPIO low without any Circle object (panic handler); in
+// the zone build also the inhibit GPIO (low = inhibit).
 void RelayForceLow();
 
 // Arms the BCM watchdog with raw register writes (no locks), so the board
@@ -23,8 +25,9 @@ void RelayForceLow();
 void WatchdogArmRaw(unsigned seconds);
 
 // Preloads the output latches before the pins are switched to output, so
-// the relay pin never becomes an output-high and the SSI clock starts idle
-// high. Call before constructing the port and relay objects.
+// the relay (and, zone build, inhibit) pin never becomes an output-high and
+// the SSI clocks start idle high. Call before constructing the port, relay
+// and inhibit objects.
 void GpioPreload();
 
 // Busy-wait using the ARM generic counter (CNTPCT_EL0).
@@ -35,16 +38,23 @@ public:
     uint64_t NowUs() override;
 };
 
-// Bit-banged SSI master: clock out on GPIO11, data in on GPIO9, 200 kHz,
-// exactly 25 clock pulses per frame.
+// Bit-banged SSI master, 200 kHz, exactly 25 clock pulses per frame. Default:
+// the azimuth encoder, clock out on GPIO11, data in on GPIO9. With a second
+// data pin (zone build, shared clock, design D2), ReadFramePair samples both
+// data lines on the same clock edges.
 class BitBangSsiPort : public ISsiPort {
 public:
-    BitBangSsiPort();
+    static constexpr unsigned NO_PIN = 0xFF;
+    explicit BitBangSsiPort(unsigned clockPin = cfg::GPIO_SSI_CLOCK,
+                            unsigned dataPin = cfg::GPIO_SSI_DATA, unsigned dataPin2 = NO_PIN);
     void ReadFrame(SsiRawFrame *out) override;
+    void ReadFramePair(SsiRawFrame *out, SsiRawFrame *out2);
 
 private:
+    unsigned m_clk, m_dat, m_dat2;
     CGPIOPin m_clock;
     CGPIOPin m_data;
+    CGPIOPin m_data2;
 };
 
 // Relay output on GPIO17 (energised = high), output-low at start.
@@ -52,6 +62,18 @@ class GpioRelay : public IRelayOutput {
 public:
     GpioRelay();
     void Write(bool energise) override;
+    bool ReadBack() override;
+
+private:
+    CGPIOPin m_pin;
+};
+
+// Inhibit output (zone build): high = pointing allowed, low = inhibit;
+// output-low at start, read back on the same pin.
+class GpioInhibit : public IRelayOutput {
+public:
+    GpioInhibit();
+    void Write(bool allowed) override;
     bool ReadBack() override;
 
 private:

@@ -23,6 +23,7 @@ unsigned GpioRawRead(unsigned pin) { return (read32(RIO_IN) >> pin) & 1u; }
 
 void RelayForceLow() {
     GpioRawClear(cfg::GPIO_RELAY);
+    if (cfg::ZONE_INHIBIT) GpioRawClear(cfg::GPIO_INHIBIT);
     DataSyncBarrier();
 }
 
@@ -35,6 +36,10 @@ void WatchdogArmRaw(unsigned seconds) {
 void GpioPreload() {
     GpioRawClear(cfg::GPIO_RELAY);       // relay latch low before OE is enabled
     GpioRawSet(cfg::GPIO_SSI_CLOCK);     // SSI clock idles high
+    if (cfg::ZONE_INHIBIT) {
+        GpioRawClear(cfg::GPIO_INHIBIT); // inhibit latch low (= inhibit) before OE
+        if (!cfg::EL_SSI_SHARED_CLOCK) GpioRawSet(cfg::GPIO_EL_SSI_CLOCK);
+    }
     DataSyncBarrier();
 }
 
@@ -52,34 +57,53 @@ uint64_t CircleClock::NowUs() { return CTimer::GetClockTicks64(); }
 
 // ------------------------------------------------------------ SSI
 
-BitBangSsiPort::BitBangSsiPort()
-    : m_clock(cfg::GPIO_SSI_CLOCK, GPIOModeOutput),
-      m_data(cfg::GPIO_SSI_DATA, GPIOModeInput) {
+BitBangSsiPort::BitBangSsiPort(unsigned clockPin, unsigned dataPin, unsigned dataPin2)
+    : m_clk(clockPin), m_dat(dataPin), m_dat2(dataPin2),
+      m_clock(clockPin, GPIOModeOutput), m_data(dataPin, GPIOModeInput) {
+    if (m_dat2 != NO_PIN) {
+        m_data2.AssignPin(m_dat2);
+        m_data2.SetMode(GPIOModeInput);
+    }
     m_clock.Write(HIGH);
 }
 
-void BitBangSsiPort::ReadFrame(SsiRawFrame *out) {
+void BitBangSsiPort::ReadFrame(SsiRawFrame *out) { ReadFramePair(out, nullptr); }
+
+void BitBangSsiPort::ReadFramePair(SsiRawFrame *out, SsiRawFrame *out2) {
     const unsigned half = cfg::SSI_CLOCK_HALF_NS;
-    const unsigned clk = cfg::GPIO_SSI_CLOCK;
-    const unsigned dat = cfg::GPIO_SSI_DATA;
+    const unsigned clk = m_clk, dat = m_dat;
+    const bool two = out2 != nullptr && m_dat2 != NO_PIN;
+    const unsigned dat2 = two ? m_dat2 : dat;
     u64 t0 = CTimer::GetClockTicks64();
 
-    out->idleHigh = GpioRawRead(dat) != 0;      // 1. line idle check
-    uint32_t bits = 0;
+    unsigned in = read32(RIO_IN);
+    out->idleHigh = ((in >> dat) & 1u) != 0;    // 1. line idle check
+    bool idle2 = ((in >> dat2) & 1u) != 0;
+    uint32_t bits = 0, bits2 = 0;
     unsigned n = 0;
     for (; n < cfg::SSI_FRAME_BITS; n++) {      // 2. exactly 25 clock pulses
         GpioRawClear(clk);
         BusyWaitNs(half);
         GpioRawSet(clk);
         BusyWaitNs(half);
-        bits = (bits << 1) | GpioRawRead(dat);
+        in = read32(RIO_IN);                    // both data lines on the same edge
+        bits = (bits << 1) | ((in >> dat) & 1u);
+        bits2 = (bits2 << 1) | ((in >> dat2) & 1u);
     }
     BusyWaitNs(cfg::SSI_MONOFLOP_SAMPLE_NS);    // 3. monoflop window (2..8 us)
-    out->monoflopLow = GpioRawRead(dat) == 0;
+    in = read32(RIO_IN);
+    out->monoflopLow = ((in >> dat) & 1u) == 0;
 
     out->bits = bits;
     out->nbits = (uint8_t)n;
     out->durationUs = (uint32_t)(CTimer::GetClockTicks64() - t0);
+    if (two) {
+        out2->idleHigh = idle2;
+        out2->monoflopLow = ((in >> dat2) & 1u) == 0;
+        out2->bits = bits2;
+        out2->nbits = (uint8_t)n;
+        out2->durationUs = out->durationUs;
+    }
 }
 
 // ------------------------------------------------------------ relay
@@ -97,6 +121,23 @@ void GpioRelay::Write(bool energise) {
 bool GpioRelay::ReadBack() {
     BusyWaitNs(2000);  // let the pad input synchroniser follow the new level
     return GpioRawRead(cfg::GPIO_RELAY) != 0;
+}
+
+// ------------------------------------------------------------ inhibit
+
+GpioInhibit::GpioInhibit() : m_pin(cfg::GPIO_INHIBIT, GPIOModeOutput) {
+    m_pin.Write(LOW);
+}
+
+void GpioInhibit::Write(bool allowed) {
+    if (allowed) GpioRawSet(cfg::GPIO_INHIBIT);
+    else GpioRawClear(cfg::GPIO_INHIBIT);
+    DataSyncBarrier();
+}
+
+bool GpioInhibit::ReadBack() {
+    BusyWaitNs(2000);  // let the pad input synchroniser follow the new level
+    return GpioRawRead(cfg::GPIO_INHIBIT) != 0;
 }
 
 } // namespace se

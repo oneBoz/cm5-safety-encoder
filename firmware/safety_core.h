@@ -11,12 +11,17 @@ namespace se {
 
 class SafetyCore {
 public:
-    SafetyCore(BitBangSsiPort *ssi, GpioRelay *relay);
+    // Zone build: ssiEl is the elevation port (nullptr with a shared clock:
+    // ssi then reads both data lines), inhibit the inhibit output.
+    SafetyCore(BitBangSsiPort *ssi, GpioRelay *relay, BitBangSsiPort *ssiEl = nullptr,
+               GpioInhibit *inhibit = nullptr);
     void Run();  // never returns
 
 private:
     BitBangSsiPort *m_ssi;
     GpioRelay      *m_relay;
+    BitBangSsiPort *m_ssiEl;
+    GpioInhibit    *m_inhibit;
     CircleClock     m_clock;
     CircleWatchdog  m_watchdog;
     Monitor         m_monitor;

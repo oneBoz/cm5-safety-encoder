@@ -79,7 +79,28 @@ struct StatusSnapshot {
     bool       crossEvaluated;   // cross-check evaluated in this cycle
     uint32_t   activeTolUrad;    // active cross-check tolerance, urad
     uint32_t   tolGeneration;    // applied tolerance changes since start
+    // Zone inhibit (openspec add-az-el-zone-inhibit); all zero when it is off.
+    bool       zoneEnabled;
+    bool       elTrusted;
+    uint32_t   elPosition;       // last trusted elevation raw position
+    int32_t    azMdeg;           // azimuth / elevation of the last trusted positions
+    int32_t    elMdeg;
+    bool       cellInside;       // false: a position untrusted, or outside the map
+    uint16_t   cellC;
+    uint16_t   cellR;
+    bool       inhibit;          // true = inhibit output low
+    uint8_t    zoneCause;        // ZoneCause wire code
+    char       mapSha16[17];     // first 16 hex digits of the map's SHA-256
 };
+
+// Which part of the machine an event is about (log text and status).
+enum class Subject : uint8_t {
+    None = 0,      // single-axis build: no subject printed
+    Az = 1,
+    El = 2,
+    Inhibit = 3,   // the inhibit output
+};
+const char *SubjectName(Subject s);
 
 } // namespace se
 

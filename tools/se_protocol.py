@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Frontend protocol of the safety monitor (stdlib only).
 
-Status:     XREQ v1/v2/v3 (12 B) -> XRSP v1 (76 B) / v2 (96 B) / v3 (112 B), SHA-256 checked
+Status:     XREQ v1..v4 (12 B) -> XRSP v1 (76 B) / v2 (96 B) / v3 (112 B) / v4 (156 B),
+            SHA-256 checked (v4: zone inhibit, openspec add-az-el-zone-inhibit)
 Tolerance:  XSET (56 B, HMAC)  ->  XSAK (60 B, HMAC)
 
 Spec: openspec/changes/add-runtime-cross-tolerance/specs/frontend-status-interface.
@@ -29,10 +30,14 @@ XREQ = struct.Struct(">4sB3xI")
 XRSP_HEAD = struct.Struct(">4sBBBBIIIiiII8s")      # bytes 0..43
 XRSP_V2_TAIL = struct.Struct(">IIIII")             # bytes 44..63
 XRSP_V3_LIMITS = struct.Struct(">IIII")            # bytes 64..79
+XRSP_V4_ZONE = struct.Struct(">BBHHHiiI16sii")     # bytes 80..123 (core/status_codec.h)
 XSET_BODY = struct.Struct(">4sBBHIQI")             # bytes 0..23
 XSAK_BODY = struct.Struct(">4sBBHIQII")            # bytes 0..27
 XRSP_V1_SIZE, XRSP_V2_SIZE, XRSP_V3_SIZE, XSET_SIZE, XSAK_SIZE = 76, 96, 112, 56, 60
-_XRSP_LAYOUT = {1: (XRSP_V1_SIZE, 44), 2: (XRSP_V2_SIZE, 64), 3: (XRSP_V3_SIZE, 80)}  # size, hashed
+XRSP_V4_SIZE = 156
+_XRSP_LAYOUT = {1: (XRSP_V1_SIZE, 44), 2: (XRSP_V2_SIZE, 64), 3: (XRSP_V3_SIZE, 80),
+                4: (XRSP_V4_SIZE, 124)}  # size, hashed
+ZONE_CAUSES = ["none", "zone", "position", "outside", "tripped"]
 
 
 class ProtocolError(Exception):
@@ -74,8 +79,8 @@ def encode_xreq(request_id, version=2):
 
 
 def decode_xrsp(data, expect_id=None):
-    """Returns a dict for a valid v1, v2 or v3 response; raises ProtocolError otherwise."""
-    if len(data) not in (XRSP_V1_SIZE, XRSP_V2_SIZE, XRSP_V3_SIZE):
+    """Returns a dict for a valid v1..v4 response; raises ProtocolError otherwise."""
+    if len(data) not in (XRSP_V1_SIZE, XRSP_V2_SIZE, XRSP_V3_SIZE, XRSP_V4_SIZE):
         raise ProtocolError(f"bad length {len(data)}")
     (magic, ver, state, reason, flags, rid, uptime, pos, yaw, pitch,
      ssi_bad, ext_rej, build) = XRSP_HEAD.unpack(data[:44])
@@ -100,7 +105,24 @@ def decode_xrsp(data, expect_id=None):
         lmin, lmax, tmin, tmax = XRSP_V3_LIMITS.unpack(data[64:80])
         r.update(limits=dict(min=lmin, max=lmax), tol_bounds=dict(min=tmin / 1e6, max=tmax / 1e6),
                  tol_bounds_urad=dict(min=tmin, max=tmax))
+    if ver >= 4:
+        r["zone"] = decode_zone_block(data[80:124])
     return r
+
+
+def decode_zone_block(block):
+    """The v4 zone block: None for a single-axis build, else a dict."""
+    (zflags, cause, col, row, _res, az, el, el_pos, sha,
+     wmin, wmax) = XRSP_V4_ZONE.unpack(block)
+    if not zflags & 0x01:
+        return None
+    inside = bool(zflags & 0x04)
+    return dict(el_trusted=bool(zflags & 0x02), cell=[col, row] if inside else None,
+                inhibit=bool(zflags & 0x08),
+                cause=ZONE_CAUSES[cause] if cause < len(ZONE_CAUSES) else f"?{cause}",
+                az_deg=az / 1000, el_deg=el / 1000, el_position=el_pos,
+                map_sha=sha.decode("ascii", "replace"),
+                az_window=dict(min=wmin / 1000, max=wmax / 1000))
 
 
 # ------------------------------------------------------------------ tolerance

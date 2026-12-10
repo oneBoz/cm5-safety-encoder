@@ -16,7 +16,7 @@
 :root{color-scheme:light dark;
 --bg:light-dark(#eceef0,#141517);--panel:light-dark(#ffffff,#1d1f22);--ink:light-dark(#111214,#eceef0);--mute:light-dark(#5b6068,#a2a8b0);--line:light-dark(#c9cdd2,#33363b);
 --pwr:light-dark(#d62828,#ff6b6b);--gnd:light-dark(#111214,#e6e8eb);--clk:light-dark(#d98a00,#ffb52e);--dat:light-dark(#1f8f4e,#4fd38a);--rly:light-dark(#6a35d4,#a888ff);--vin:light-dark(#8a1c1c,#ff9d9d);
---pcb:#1f5fbf;--pcb2:#174a96;--hdr:light-dark(#2b2f35,#2b2f35);--pin:#c9a24a;--warn:light-dark(#b3261e,#ff8a80)}
+--zone:light-dark(#00707c,#3fd0dc);--pcb:#1f5fbf;--pcb2:#174a96;--hdr:light-dark(#2b2f35,#2b2f35);--pin:#c9a24a;--warn:light-dark(#b3261e,#ff8a80)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
@@ -122,6 +122,7 @@ td code,li code,p code{font-family:"Geist Mono",ui-monospace,monospace;font-size
       <span><i style="background:var(--dat)"></i>SSI data (encoder → CM5)</span>
       <span><i style="background:var(--rly)"></i>Relay command</span>
       <span><i style="background:var(--vin)"></i>5 V to encoder +V (pin 4)</span>
+      <span><i style="background:var(--zone)"></i>Zone build only (pins 13, 19, 29; below)</span>
       <span>Dot = joined · a hop = crossing, not joined</span>
     </div>
   </div>
@@ -163,6 +164,24 @@ td code,li code,p code{font-family:"Geist Mono",ui-monospace,monospace;font-size
       <li>The encoder's V/R and PRESET inputs are unused: leave them as the datasheet says for "unused".</li>
     </ul>
   </section>
+
+  <section style="margin-top:28px" id="zone">
+    <h2>Zone build only (<code>make ZONE=1</code>): elevation encoder and inhibit output</h2>
+    <p class="lede">A firmware built with <code>make ZONE=1</code> also reads a <b>singleturn elevation encoder</b> and drives an <b>inhibit output</b> that goes low while the mount points into a keep-out zone (<code>docs/zones.md</code>). The azimuth encoder above stays as it is. One MAX3490 has a single driver and a single receiver, so the elevation encoder needs a <b>second V0040 board</b>, wired exactly like the first one except for these GPIO pins. A normal build never drives pins 13, 19 or 29.</p>
+    <div class="scroll" style="margin-top:14px">
+    <table class="stack">
+      <thead><tr><th>Signal</th><th>From</th><th>To</th><th>Note</th></tr></thead>
+      <tbody id="zrows"></tbody>
+    </table>
+    </div>
+    <ul class="checks" style="margin-top:14px">
+      <li><b>Shared or separate clock.</b> With <code>CFG_EL_SSI_SHARED_CLOCK 1</code> the second V0040's DI goes to pin 23 (GPIO11) as well, and pin 29 stays free. That only works if the elevation encoder sends the same 25-bit frame as the azimuth one. The default (0) uses GPIO5, which works with any frame.</li>
+      <li><span class="warn">10 kΩ from the inhibit-driver input to GND.</span> It holds the inhibit low (= inhibit) while the CM5 boots, crashes or halts, and when a normal build (<code>ZONE=0</code>) is running, which never drives GPIO27. GPIO27 cannot drive a load directly: use a transistor/MOSFET driver or a module with a logic input.</li>
+      <li>The firmware reads GPIO27 back every cycle. A short or a driver that pulls the pin elsewhere trips <code>output-mismatch on inhibit output</code> and switches the relay off too.</li>
+      <li>Second encoder: +V to pin 2 (5 V), 0 V to the common GND rail, and Data± and Clock± as twisted pairs with 120 Ω across A/B, like the first one. Two encoders draw up to about 360 mA from the 5 V rail: watch for undervoltage warnings at boot.</li>
+      <li>The elevation encoder's wrap point (raw 4095 → 0) must lie <b>outside</b> 0–90° of elevation. The build checks the configured numbers; the bring-up sweep in <code>docs/bringup.md</code> §7.2 checks the real mounting.</li>
+    </ul>
+  </section>
 </div></div>
 
 <script>
@@ -172,11 +191,11 @@ const el=(g,tag,attrs,text)=>{const n=document.createElementNS(NS,tag);for(const
 
 // 40-pin header: odd pins left column (x=150), even right (x=180), 24 px pitch from y=100
 const pinXY=n=>[(n%2)?150:180,100+24*Math.floor((n-1)/2)];
-const used={1:"var(--pwr)",4:"var(--vin)",6:"var(--gnd)",11:"var(--rly)",17:"var(--pwr)",21:"var(--dat)",23:"var(--clk)"};
+const used={1:"var(--pwr)",4:"var(--vin)",6:"var(--gnd)",11:"var(--rly)",17:"var(--pwr)",21:"var(--dat)",23:"var(--clk)",13:"var(--zone)",19:"var(--zone)",29:"var(--zone)"};
 for(let n=1;n<=40;n++){const [x,y]=pinXY(n);el("pins","rect",{x:x-6,y:y-6,width:12,height:12,rx:2,fill:used[n]||"var(--pin)",opacity:used[n]?1:.45,stroke:used[n]?"#fff":"none","stroke-width":used[n]?1.5:0})}
 el("pins","text",{x:142,y:96,class:"small","text-anchor":"end"},"1");
 el("pins","text",{x:190,y:96,class:"small"},"2");
-const pl=[[1,"3V3"],[11,"GPIO17"],[17,"3V3 (spare)"],[21,"GPIO9"],[23,"GPIO11"]];
+const pl=[[1,"3V3"],[11,"GPIO17"],[13,"GPIO27"],[17,"3V3 (spare)"],[19,"GPIO10"],[21,"GPIO9"],[23,"GPIO11"],[29,"GPIO5"]];
 for(const [n,t] of pl){const [x,y]=pinXY(n);el("labels","text",{x:126,y:y+(n===11?-8:5),"text-anchor":"end",class:"mono"},`${n} · ${t}`)}
 el("labels","text",{x:200,y:140,class:"mono"},"6 · GND");
 el("labels","text",{x:244,y:117,class:"mono"},"4 · 5V");
@@ -234,7 +253,19 @@ const R=[
  ["var(--rly)","Enable","Relay contact","Machine enable circuit","wired by the machine owner"],
 ];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-document.getElementById("rows").innerHTML=R.map(([c,s,f,t,n])=>`<tr><td data-l="Signal"><span><span class="sw" style="background:${c}"></span>${esc(s)}</span></td><td data-l="From">${esc(f)}</td><td data-l="To">${esc(t)}</td><td data-l="Note">${esc(n)}</td></tr>`).join("");
+const row=([c,s,f,t,n])=>`<tr><td data-l="Signal"><span><span class="sw" style="background:${c}"></span>${esc(s)}</span></td><td data-l="From">${esc(f)}</td><td data-l="To">${esc(t)}</td><td data-l="Note">${esc(n)}</td></tr>`;
+document.getElementById("rows").innerHTML=R.map(row).join("");
+// Zone build only (openspec add-az-el-zone-inhibit, design D2)
+const Z=[
+ ["var(--zone)","Elevation SSI data","2nd V0040 RO","CM5 pin 19, GPIO10","receiver output; 2nd V0040 VCC on 3.3 V (pin 17)"],
+ ["var(--zone)","Elevation SSI clock","CM5 pin 29, GPIO5","2nd V0040 DI","only with a separate clock (the default); shared: from pin 23"],
+ ["var(--clk)","Clock+ / Clock−","2nd V0040 Y / Z","Elevation encoder Clock+ / Clock−","twisted pair"],
+ ["var(--dat)","Data+ / Data−","Elevation encoder Data+ / Data−","2nd V0040 A / B","120 Ω across A/B"],
+ ["var(--vin)","Elevation encoder +V","CM5 pin 2, 5 V","Elevation encoder +V","check its supply range in its datasheet"],
+ ["var(--gnd)","Elevation encoder 0 V, 2nd V0040 GND","Common GND rail (CM5 pin 9 or 14)","Encoder 0 V, V0040 GND","same ground as everything else"],
+ ["var(--zone)","Inhibit output","CM5 pin 13, GPIO27","Inhibit driver input","high = allowed, low = inhibit; 10 kΩ to GND; read back"],
+];
+document.getElementById("zrows").innerHTML=Z.map(row).join("");
 }
 </script>
 

@@ -100,10 +100,26 @@ class BridgeTest(unittest.TestCase):
         st, body, _ = self.req("GET", "/api/status", {"X-SE-Token": self.token})
         self.assertEqual(st, 200)
         s = json.loads(body)
-        self.assertEqual(s["version"], 3)
+        self.assertEqual(s["version"], 4)
+        self.assertIsNone(s["zone"])                   # single-axis build: no zone block
         self.assertTrue(s["ok"])
         self.assertEqual(s["limits"], {"min": 10000, "max": 200000})
         self.assertAlmostEqual(s["distance"], 0.03)
+
+    def test_zones_read_only(self):
+        self.assertEqual(self.req("GET", "/api/zones")[0], 403)
+        st, body, _ = self.req("GET", "/api/zones", {"X-SE-Token": self.token})
+        self.assertEqual(st, 200)
+        z = json.loads(body)
+        self.assertTrue(z["ok"])
+        sys.path.insert(0, str(REPO / "tools"))
+        import zone_map
+        want = zone_map.load(zone_map.ZONES)
+        self.assertEqual(z["sha"], want.sha16())       # same hash the board is built with
+        # writing zones is not offered, even with the right Origin and token
+        st, _, _ = self.req("POST", "/api/zones", {"X-SE-Token": self.token,
+                                                    "Origin": f"http://127.0.0.1:{HTTP_PORT}"}, body={})
+        self.assertEqual(st, 404)
 
     def test_foreign_host_rejected(self):
         for host in ("evil.example:%d" % HTTP_PORT, "localhost:%d" % HTTP_PORT, "127.0.0.1"):
@@ -265,7 +281,7 @@ class LinkDownTest(unittest.TestCase):
 
 
 class V2FallbackTest(unittest.TestCase):
-    """Older firmware without v3: the bridge falls back to v2, limits unavailable."""
+    """Older firmware without v3/v4: the bridge falls back to v2, limits and zone unavailable."""
 
     def test_fallback_and_retry(self):
         sys.path.insert(0, str(REPO / "tools"))
@@ -277,7 +293,7 @@ class V2FallbackTest(unittest.TestCase):
 
             def status(self, version):
                 self.calls.append(version)
-                if version == 3:
+                if version >= 3:
                     raise sp.ProtocolError("no status reply")
                 return {"version": 2, "boot_id": 1, "uptime_ms": 5, "state": "tripped"}
 
@@ -286,12 +302,13 @@ class V2FallbackTest(unittest.TestCase):
         s = b.status()
         self.assertTrue(s["ok"])
         self.assertIsNone(s["limits"])
-        self.assertEqual(OldBoard.calls, [3, 2])
+        self.assertIsNone(s["zone"])
+        self.assertEqual(OldBoard.calls, [4, 3, 2])
         b.status()
-        self.assertEqual(OldBoard.calls, [3, 2, 2])        # no v3 attempt until the retry time
-        b.v3_retry_at = 0
+        self.assertEqual(OldBoard.calls, [4, 3, 2, 2])     # no v4/v3 attempt until the retry time
+        b.version_retry_at = 0
         b.status()
-        self.assertEqual(OldBoard.calls, [3, 2, 2, 3, 2])  # retried v3, still absent
+        self.assertEqual(OldBoard.calls, [4, 3, 2, 2, 4, 3, 2])  # retried, still absent
 
     def test_board_down_raises(self):
         sys.path.insert(0, str(REPO / "tools"))
@@ -306,7 +323,7 @@ class V2FallbackTest(unittest.TestCase):
         b.client = Down()
         with self.assertRaises(sp.ProtocolError):
             b.status()
-        self.assertTrue(b.v3)          # a dead board is not mistaken for old firmware
+        self.assertEqual(b.version, 4)  # a dead board is not mistaken for old firmware
 
 
 if __name__ == "__main__":
@@ -351,6 +368,24 @@ class SerialStatusParseTest(unittest.TestCase):
         self.assertEqual(s["tol_bounds"], {"min": 0.01, "max": 0.5})
         self.assertAlmostEqual(s["tolerance"], 0.05)
         self.assertIsNone(s["distance"])
+
+    def test_zone_status_tail(self):
+        """add-az-el-zone-inhibit 5.1: the zone build's STATUS tail and az window."""
+        zl = ("00:00:00.13 kernel: zone inhibit: el SSI data GPIO10, clock GPIO5; "
+              "inhibit GPIO27; az window [-300000, 300000] mdeg\n")    # logged before the boot id
+        head = SERIAL_HEAD.replace("00:00:01.11 kernel: boot id", zl + "00:00:01.11 kernel: boot id")
+        line = status_line(2.0, running=True).rstrip("\n") + (
+            " az=+12.5 el=+40.0 cell=282,40 inhibit=1 cause=zone map=799f9bdd394345e5\n")
+        z = self.parse(head + line)["zone"]
+        self.assertEqual((z["cell"], z["inhibit"], z["cause"]), ([282, 40], True, "zone"))
+        self.assertEqual((z["az_deg"], z["el_deg"], z["el_trusted"]), (12.5, 40.0, True))
+        self.assertEqual(z["map_sha"], "799f9bdd394345e5")
+        self.assertEqual(z["az_window"], {"min": -300.0, "max": 300.0})
+        line = status_line(2.0).rstrip("\n") + (
+            " az=+1.0 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5\n")
+        z = self.parse(head + line)["zone"]
+        self.assertEqual((z["cell"], z["el_deg"], z["el_trusted"]), (None, None, False))
+        self.assertIsNone(self.parse(SERIAL_HEAD + status_line(1.0))["zone"])  # single-axis build
 
     def test_running_line_with_yaw(self):
         s = self.parse(SERIAL_HEAD + status_line(2.0, running=True))

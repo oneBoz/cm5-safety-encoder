@@ -78,7 +78,7 @@ XreqResult ParseXreq(const uint8_t *data, size_t len, uint32_t *requestId, uint8
     if (len != XREQ_SIZE) return XreqResult::BadLength;
     if (!Magic(data, "XREQ")) return XreqResult::BadMagic;
     if (data[4] != STATUS_PROTOCOL_VERSION && data[4] != STATUS_PROTOCOL_VERSION_2 &&
-        data[4] != STATUS_PROTOCOL_VERSION_3) {
+        data[4] != STATUS_PROTOCOL_VERSION_3 && data[4] != STATUS_PROTOCOL_VERSION_4) {
         return XreqResult::BadVersion;
     }
     // bytes 5..7 are reserved (sent as 0) and not checked
@@ -116,19 +116,47 @@ void BuildXrspV2(const StatusSnapshot &s, uint32_t requestId, const char buildId
     Sha256::Hash(out, XRSP_V2_HASHED_BYTES, &out[XRSP_V2_HASHED_BYTES]);
 }
 
-void BuildXrspV3(const StatusSnapshot &s, uint32_t requestId, const char buildId[8],
-                 const StatusExtras &x, const StatusLimits &lim, uint8_t out[XRSP_V3_SIZE]) {
-    BuildV2Fields(s, requestId, buildId, x, STATUS_PROTOCOL_VERSION_3, out);
+namespace {
+void PutV3Limits(const StatusLimits &lim, uint8_t *out) {
     Put32(&out[64], lim.limitMin);
     Put32(&out[68], lim.limitMax);
     Put32(&out[72], lim.tolMinUrad);
     Put32(&out[76], lim.tolMaxUrad);
+}
+} // namespace
+
+void BuildXrspV3(const StatusSnapshot &s, uint32_t requestId, const char buildId[8],
+                 const StatusExtras &x, const StatusLimits &lim, uint8_t out[XRSP_V3_SIZE]) {
+    BuildV2Fields(s, requestId, buildId, x, STATUS_PROTOCOL_VERSION_3, out);
+    PutV3Limits(lim, out);
     Sha256::Hash(out, XRSP_V3_HASHED_BYTES, &out[XRSP_V3_HASHED_BYTES]);
+}
+
+void BuildXrspV4(const StatusSnapshot &s, uint32_t requestId, const char buildId[8],
+                 const StatusExtras &x, const StatusLimits &lim, uint8_t out[XRSP_V4_SIZE]) {
+    BuildV2Fields(s, requestId, buildId, x, STATUS_PROTOCOL_VERSION_4, out);
+    PutV3Limits(lim, out);
+    for (size_t i = 80; i < XRSP_V4_HASHED_BYTES; i++) out[i] = 0;
+    if (s.zoneEnabled) {
+        out[80] = (uint8_t)(0x01 | (s.elTrusted ? 0x02 : 0) | (s.cellInside ? 0x04 : 0) |
+                            (s.inhibit ? 0x08 : 0));
+        out[81] = s.zoneCause;
+        out[82] = (uint8_t)(s.cellC >> 8); out[83] = (uint8_t)s.cellC;
+        out[84] = (uint8_t)(s.cellR >> 8); out[85] = (uint8_t)s.cellR;
+        Put32(&out[88], (uint32_t)s.azMdeg);
+        Put32(&out[92], (uint32_t)s.elMdeg);
+        Put32(&out[96], s.elPosition);
+        for (unsigned i = 0; i < 16; i++) out[100 + i] = (uint8_t)s.mapSha16[i];
+    }
+    Put32(&out[116], (uint32_t)lim.azLimitMinMdeg);
+    Put32(&out[120], (uint32_t)lim.azLimitMaxMdeg);
+    Sha256::Hash(out, XRSP_V4_HASHED_BYTES, &out[XRSP_V4_HASHED_BYTES]);
 }
 
 bool XrspHashValid(const uint8_t rsp[XRSP_SIZE]) { return HashValid(rsp, XRSP_HASHED_BYTES); }
 bool XrspV2HashValid(const uint8_t rsp[XRSP_V2_SIZE]) { return HashValid(rsp, XRSP_V2_HASHED_BYTES); }
 bool XrspV3HashValid(const uint8_t rsp[XRSP_V3_SIZE]) { return HashValid(rsp, XRSP_V3_HASHED_BYTES); }
+bool XrspV4HashValid(const uint8_t rsp[XRSP_V4_SIZE]) { return HashValid(rsp, XRSP_V4_HASHED_BYTES); }
 
 // ------------------------------------------------------------ rate window
 
@@ -166,6 +194,10 @@ size_t StatusResponder::Handle(const uint8_t *req, size_t len, const StatusSnaps
         return 0;
     }
     answered++;
+    if (version == STATUS_PROTOCOL_VERSION_4) {
+        BuildXrspV4(snap, id, buildId, extras, m_limits, out);
+        return XRSP_V4_SIZE;
+    }
     if (version == STATUS_PROTOCOL_VERSION_3) {
         BuildXrspV3(snap, id, buildId, extras, m_limits, out);
         return XRSP_V3_SIZE;

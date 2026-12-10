@@ -24,7 +24,10 @@ uint32_t LimitMonitor::ActiveMask(const Conditions &c) const {
     if (!c.ssiTrusted) {
         m |= ReasonBit(TripReason::EncoderFault);
     } else {
-        WindowResult w = CheckWindow(c.ssiPosition, m_p);
+        WindowResult w = m_p.useAzMdeg
+            ? (c.azMdeg < m_p.azLimitMinMdeg ? WindowResult::Under
+               : c.azMdeg > m_p.azLimitMaxMdeg ? WindowResult::Over : WindowResult::Inside)
+            : CheckWindow(c.ssiPosition, m_p);
         if (w == WindowResult::Under) m |= ReasonBit(TripReason::UnderLimit);
         if (w == WindowResult::Over) m |= ReasonBit(TripReason::OverLimit);
     }
@@ -46,6 +49,7 @@ TripReason LimitMonitor::FirstReason(uint32_t mask) {
 }
 
 TripReason LimitMonitor::AckBlocker(const Conditions &c) const {
+    if (c.configBad) return TripReason::PowerUp;   // stays in the power-up trip
     TripReason r = FirstReason(ActiveMask(c));
     if (r != TripReason::None) return r;
     // Both channels valid but not (yet) a persisted discrepancy: the

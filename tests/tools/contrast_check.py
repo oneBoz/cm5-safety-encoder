@@ -28,6 +28,12 @@ PAIRS = [
     ("WHITE", "igreen", 3.0, "status symbol on green (graphic)"),
     ("WHITE", "ired", 3.0, "status symbol on red (graphic)"),
     ("WHITE", "igray", 3.0, "status symbol on grey (graphic)"),
+    # zone map panel (add-az-el-zone-inhibit 5.2)
+    ("green", "fill", 4.5, "zone box: ALLOWED"),
+    ("red", "fill", 4.5, "zone box: INHIBIT; hash mismatch warning text"),
+    ("label2", "fill", 4.5, "zone box: caption, cause, stale"),
+    ("red", "card", 3.0, "zone polygon outline (graphic)"),
+    ("blue", "card", 3.0, "pointing cursor (graphic)"),
     ("WHITE", "iorange", 3.0, "alert / refused symbol (graphic)"),
     ("WHITE", "iblue", 3.0, "event symbol (graphic)"),
     ("label", "alert", 4.5, "alert text"),

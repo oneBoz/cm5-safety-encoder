@@ -11,9 +11,11 @@ comes from the board's once-a-second STATUS line, so it updates at 1 Hz, has
 no cross-check distance, and tolerance changes are refused (HTTP 409).
 
 Serves the operator console on http://127.0.0.1:PORT/ and relays to the board:
-  GET  /api/status            status v3 as JSON (v2 if the firmware has no v3:
-                              then "limits" is null, "limits unavailable")
+  GET  /api/status            status v4 as JSON (falls back to v3, then v2, for
+                              older firmware: then "zone" and maybe "limits" are null)
   GET  /api/events            the current boot's events from the serial log
+  GET  /api/zones             the zone file (zones/az_el.json) as the board's map
+                              would be built from it, with its hash (read-only)
   POST /api/tol {"value": rad} signed XSET; returns the XSAK as JSON
 
 The bridge holds the key; the browser never sees it. Protections (design D10):
@@ -38,23 +40,27 @@ import time
 
 import se_events
 import se_protocol as sp
+import zone_map
 
 PAGE = Path(__file__).resolve().parent / "se_bridge_page.html"
 MAX_BODY = 1024
-V3_RETRY_S = 10.0          # after falling back to v2, try v3 again this often
+MAX_VERSION = 4            # status version asked for first
+VERSION_RETRY_S = 10.0     # after falling back to an older version, try the newest again this often
 EVENTS_CACHE_S = 0.5       # read the log at most twice per second
 SERIAL_STALE_S = 2.5       # serial-only: no new STATUS line (1 Hz) for this long = no reply
 
 
 class Bridge:
     def __init__(self, port, board_host, board_port, key, token=None, log_path=None,
-                 serial_only=False):
+                 serial_only=False, zones_path=None):
         self.port = port
         self.serial_only = serial_only
         self.serial_seen = None        # (STATUS key, monotonic time it first appeared)
         self.log_path = Path(log_path) if log_path else se_events.DEFAULT_LOG
-        self.v3 = True                 # False after the board ignored a v3 request
-        self.v3_retry_at = 0.0
+        self.version = MAX_VERSION     # lower after the board ignored newer requests
+        self.version_retry_at = 0.0
+        self.zones_path = Path(zones_path) if zones_path else zone_map.ZONES
+        self.zones_cache = (None, None)    # (mtime, api dict)
         self.last_status = None        # (monotonic time, status dict) of the latest valid reply
         self.events_cache = (0.0, None)
         self.token = token or secrets.token_hex(16)
@@ -91,28 +97,48 @@ class Bridge:
         return s
 
     def status(self):
-        """A fresh status (v3, else v2); raises sp.ProtocolError. Never repeats an old one."""
+        """A fresh status (v4, else v3, else v2); raises sp.ProtocolError. Never
+        repeats an old one. A lower version is kept only once the board answered
+        it, so a board that does not answer is not mistaken for old firmware."""
         if self.serial_only:
             return self.serial_status()
         with self.lock:
             now = time.monotonic()
-            if not self.v3 and now >= self.v3_retry_at:
-                self.v3 = True
-            try:
-                s = self.client.status(3 if self.v3 else 2)
-            except sp.ProtocolError:
-                if not self.v3:
-                    raise
-                s = self.client.status(2)       # older firmware: no v3
-                self.v3 = False
-                self.v3_retry_at = now + V3_RETRY_S
+            if self.version < MAX_VERSION and now >= self.version_retry_at:
+                self.version = MAX_VERSION
+            err = None
+            for v in range(self.version, 1, -1):
+                try:
+                    s = self.client.status(v)
+                except sp.ProtocolError as e:
+                    err = e
+                    continue
+                if v < self.version:            # older firmware
+                    self.version = v
+                    self.version_retry_at = now + VERSION_RETRY_S
+                break
+            else:
+                raise err
             if s["version"] < 3:
                 s["limits"] = None
                 s["tol_bounds"] = None
+            if s["version"] < 4:
+                s["zone"] = None
             s["ok"] = True
             s["board"] = self.board
             self.last_status = (time.monotonic(), s)
             return s
+
+    def zones(self):
+        """The zone file as the operator panel draws it (design D9); raises
+        zone_map.ZoneError if it cannot be read. Rebuilt only when the file changes."""
+        try:
+            mtime = os.stat(self.zones_path).st_mtime_ns
+        except OSError:
+            raise zone_map.ZoneError(f"zone file not found: {self.zones_path}") from None
+        if self.zones_cache[0] != mtime:
+            self.zones_cache = (mtime, zone_map.load(self.zones_path).to_api())
+        return self.zones_cache[1]
 
     def events(self):
         now = time.monotonic()
@@ -198,6 +224,14 @@ def make_handler(bridge):
                     return
                 self.send(200, bridge.events())
                 return
+            if self.path == "/api/zones":
+                if not self.token_ok():
+                    return
+                try:
+                    self.send(200, dict(bridge.zones(), ok=True))
+                except zone_map.ZoneError as e:
+                    self.send(404, {"ok": False, "error": str(e)})
+                return
             self.send(404, {"error": "not found"})
 
         def do_POST(self):
@@ -248,6 +282,8 @@ def main(argv=None):
     p.add_argument("--log", default=None, help=f"serial console log (default {se_events.DEFAULT_LOG})")
     p.add_argument("--serial-only", action="store_true",
                    help="read status and events from the serial log only (no Ethernet, no key)")
+    p.add_argument("--zones", default=None, help="zone file for the zone map panel "
+                   "(default zones/az_el.json)")
     a = p.parse_args(argv)
     key = None
     if not a.serial_only:
@@ -256,7 +292,8 @@ def main(argv=None):
         except sp.ProtocolError as e:
             print(f"error: {e}", file=sys.stderr)
             return 1
-    bridge = Bridge(a.port, a.board_host, a.board_port, key, log_path=a.log, serial_only=a.serial_only)
+    bridge = Bridge(a.port, a.board_host, a.board_port, key, log_path=a.log, serial_only=a.serial_only,
+                    zones_path=a.zones)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(bridge))
     print(f"se_bridge: open {bridge.url()}", flush=True)
     if a.serial_only:

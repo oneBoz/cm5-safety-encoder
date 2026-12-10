@@ -137,6 +137,12 @@ How to read it:
   - `ssi_bad=0`: every SSI frame was valid;
   - `ext=ext-disconnected`: no external encoder;
   - `cyc_max=163us`: the longest 1 ms cycle so far was 163 µs of work.
+  - only in a `make ZONE=1` build (two encoders and the zone inhibit;
+    [zones.md](../zones.md)), the line ends with zone fields, for example
+    `az=+12.5 el=+40.0 cell=282,40 inhibit=1 cause=zone map=799f9bdd394345e5`:
+    the angles in degrees (`untrusted` when not known), the map cell (`none`
+    outside the map), the inhibit output (`1` = inhibiting, pin low), why,
+    and the start of the built-in map's hash. A normal build never prints them.
 
 And an `ack` with no encoder connected (recorded 2026-11-25):
 
