@@ -4,6 +4,7 @@ Windows (spec operator-station, "Serial console log on macOS and Windows" and
 "Console input stays on the station"). Needs pyserial, so run it with the venv:
   tools/.venv/bin/python -m unittest -v tests/tools/test_serialmon.py
 """
+import contextlib
 import io
 import os
 import signal
@@ -23,6 +24,10 @@ import serial
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools" / "host"))
 import serialmon as sm  # noqa: E402
+
+# The tests replace time.sleep (sm.time is the time module); helper threads
+# wait with this one, so only the monitor's own sleeps are counted.
+real_sleep = time.sleep
 
 
 def port(device, vid=None, pid=None):
@@ -171,7 +176,7 @@ class MainTest(unittest.TestCase):
             # The operator types once the monitor shows the board as connected.
             deadline = time.monotonic() + 2
             while b"connected COM7" not in Path(logp).read_bytes() and time.monotonic() < deadline:
-                time.sleep(0.01)
+                real_sleep(0.01)
             yield b"ack\r\n"
         typed = SimpleNamespace(buffer=typed_lines())
         ports = [port("COM7", sm.PROBE_VID, sm.PROBE_PID)]
@@ -182,22 +187,24 @@ class MainTest(unittest.TestCase):
         def unplug_later():
             deadline = time.monotonic() + 2
             while ser.sent() != b"ack\r" and time.monotonic() < deadline:
-                time.sleep(0.01)
+                real_sleep(0.01)
             ser.closed.set()
 
+        had_mkfifo = hasattr(os, "mkfifo")
         threading.Thread(target=unplug_later, daemon=True).start()
-        with mock.patch.object(sm.os, "mkfifo", create=True) as mk, \
-                mock.patch.object(sm, "stdin_is_interactive", return_value=True), \
-                mock.patch.object(sm.sys, "stdin", typed), \
-                mock.patch.object(sm.list_ports, "comports", return_value=ports), \
-                mock.patch.object(sm.serial, "Serial", return_value=ser) as opened, \
-                mock.patch.object(sm.time, "sleep", side_effect=fake_sleep), \
-                mock.patch.object(socket, "socket", side_effect=no_socket):
-            delattr(sm.os, "mkfifo")
+        with contextlib.ExitStack() as stack:
+            if had_mkfifo:   # POSIX: hide it; Windows has none to hide
+                stack.enter_context(mock.patch.object(sm.os, "mkfifo"))
+                delattr(sm.os, "mkfifo")
+            stack.enter_context(mock.patch.object(sm, "stdin_is_interactive", return_value=True))
+            stack.enter_context(mock.patch.object(sm.sys, "stdin", typed))
+            stack.enter_context(mock.patch.object(sm.list_ports, "comports", return_value=ports))
+            opened = stack.enter_context(mock.patch.object(sm.serial, "Serial", return_value=ser))
+            stack.enter_context(mock.patch.object(sm.time, "sleep", side_effect=fake_sleep))
+            stack.enter_context(mock.patch.object(socket, "socket", side_effect=no_socket))
             with self.assertRaises(Stop):
                 sm.main(["--log", logp, "--fifo", fifo])
-        del mk
-        self.assertTrue(hasattr(os, "mkfifo") or os.name == "nt")   # restored by the patch
+        self.assertEqual(hasattr(os, "mkfifo"), had_mkfifo)   # restored by the patch
         self.assertFalse(os.path.exists(fifo))
         opened.assert_called_with("COM7", 115200, timeout=0.1)
         self.assertEqual(ser.sent(), b"ack\r")
@@ -246,13 +253,27 @@ class MainTest(unittest.TestCase):
         self.assertNotIn(b"waiting for", log)
 
 
+def cleanup_retrying(tmp, seconds=5.0):
+    """Windows releases a killed process's open files a moment after it
+    exits, so deleting serial.log can fail briefly: retry until it works."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            tmp.cleanup()
+            return
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            real_sleep(0.05)
+
+
 class DetachedTest(unittest.TestCase):
     """Started like `serialmon.py &` with stdin redirected: keeps logging and
     is not stopped."""
 
     def test_detached_keeps_running(self):
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+        self.addCleanup(cleanup_retrying, tmp)
         logp = os.path.join(tmp.name, "serial.log")
         kw = {"start_new_session": True} if os.name != "nt" else {}
         p = subprocess.Popen([sys.executable, str(REPO / "tools" / "host" / "serialmon.py"),
@@ -261,16 +282,26 @@ class DetachedTest(unittest.TestCase):
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.PIPE, **kw)
         try:
-            time.sleep(1.5)
+            # Wait for the monitor to log, not a fixed time: start-up through
+            # a venv launcher can take seconds on a loaded Windows PC.
+            deadline = time.monotonic() + 15
+            log = b""
+            while b"waiting for" not in log and p.poll() is None and time.monotonic() < deadline:
+                real_sleep(0.1)
+                log = Path(logp).read_bytes() if os.path.exists(logp) else b""
+            real_sleep(0.5)   # still running a moment later: not stopped by its terminal
             self.assertIsNone(p.poll(), p.stderr.read() if p.poll() is not None else "")
-            log = Path(logp).read_bytes()
             self.assertIn(b"start", log)
             self.assertIn(b"waiting for", log)
         finally:
             if os.name != "nt":
                 p.send_signal(signal.SIGINT)
             else:
-                p.terminate()
+                # A venv's python.exe is a launcher that runs the real
+                # interpreter as its child: stop the whole tree, or the child
+                # keeps running and holding serial.log.
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             p.wait(5)
             p.stderr.close()
 

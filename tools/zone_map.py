@@ -203,7 +203,7 @@ def load(path=ZONES):
     except json.JSONDecodeError as e:
         raise ZoneError(f"{path}: not valid JSON ({e})")
     try:
-        source = str(path.resolve().relative_to(ROOT))
+        source = path.resolve().relative_to(ROOT).as_posix()   # same header on Windows
     except ValueError:
         source = path.name
     return build(data, source)
