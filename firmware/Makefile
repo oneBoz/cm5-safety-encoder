@@ -9,6 +9,9 @@ OBJS = main.o kernel.o diag_psci.o diag_psci_probe.o safety_core.o hal_circle.o 
        $(CORE)/ext_channel.o $(CORE)/cross_check.o $(CORE)/limit_monitor.o \
        $(CORE)/supervisor.o $(CORE)/monitor.o $(CORE)/log_format.o $(CORE)/text.o $(CORE)/zone.o
 
+# Circle's clean only removes files in this directory; the core objects live in ../core.
+EXTRACLEAN = $(CORE)/*.o $(CORE)/*.d
+
 LIBS = $(CIRCLEHOME)/lib/usb/libusb.a \
        $(CIRCLEHOME)/lib/input/libinput.a \
        $(CIRCLEHOME)/lib/fs/libfs.a \
