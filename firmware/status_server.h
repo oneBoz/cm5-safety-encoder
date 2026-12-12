@@ -28,6 +28,7 @@ public:
 private:
     void HandleSet(CSocket &sock, const uint8_t *req, size_t len, const CIPAddress &from, u16 port,
                    const StatusSnapshot &snap);
+    TolChange ForwardAndWait(uint32_t valueUrad, const StatusSnapshot &snap);
 
     CNetSubSystem  *m_net;
     StatusResponder m_responder;

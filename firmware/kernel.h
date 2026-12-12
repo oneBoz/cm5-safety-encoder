@@ -77,10 +77,7 @@ private:
     CNetSubSystem     *m_pNetFe = nullptr;    // net device 1, USB adapter
     se::ZmqSubTask    *m_pZmq = nullptr;
     se::StatusServerTask *m_pStatus = nullptr;
-    se::BitBangSsiPort *m_pSsi = nullptr;
-    se::GpioRelay     *m_pRelay = nullptr;
-    se::BitBangSsiPort *m_pSsiEl = nullptr;   // zone build, separate elevation clock
-    se::GpioInhibit   *m_pInhibit = nullptr;  // zone build
+    se::Core1Hardware  m_Core1Hw;             // GPIO objects handed to SafetyCore
     se::SafetyCore    *m_pSafety = nullptr;
     CSafetyCoreRunner *m_pRunner = nullptr;
 

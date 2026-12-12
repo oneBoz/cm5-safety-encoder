@@ -1,0 +1,48 @@
+00:00:00.13 kernel: safety-encoder SE-0.1.0, built Dec 12 2026 21:49:22
+00:00:00.13 kernel: window [10000, 200000] counts, cross tolerance 100000 urad (runtime bounds [10000, 500000]), single NIC: no
+00:00:00.13 kernel: ZONE map 540x90 @1.0deg sha=799f9bdd394345e5
+00:00:00.13 kernel: zone inhibit: el SSI data GPIO10, clock GPIO5; inhibit GPIO27; az window [-300000, 300000] mdeg
+00:00:00.13 macb: MAC address is 2C:CF:67:DF:7F:72
+00:00:00.90 usbdev3: Selecting CDC Ethernet configuration 2
+00:00:00.90 usbdev3: Device venbda-8156 found (SS)
+00:00:00.91 usbdev3: Product: Realtek USB 10/100/1G/2.5G LAN
+00:00:00.96 usbdev3: Interface int2-6-0 found
+00:00:00.96 usbdev3: Using device/interface int2-6-0
+00:00:00.96 ucdceth: MAC address is 00:E0:4C:68:02:95
+00:00:00.96 xhciroot: Port 3: Device configured
+00:00:00.96 kernel: 2 net device(s) registered
+00:00:00.96 kernel:   net device 0: MAC 2C:CF:67:DF:7F:72
+00:00:00.96 kernel:   net device 1: MAC 00:E0:4C:68:02:95
+00:00:00.96 kernel: encoder network: 192.168.3.49 on net device 0
+00:00:00.96 kernel: boot id 3B6ABEF6 (4 hardware random words, 9 samples)
+00:00:00.96 kernel: frontend network: 192.168.2.49 on net device 1
+00:00:00.99 mcore: CPU core 2 started
+00:00:00.99 mcore: CPU core 1 started
+00:00:00.99 mcore: CPU core 2 will halt now
+00:00:00.99 mcore: CPU core 3 started
+00:00:00.99 mcore: CPU core 3 will halt now
+00:00:00.99 kernel: core1 alive: safety cycle running, watchdog 1s
+00:00:00.99 safety: [    0.000000] TRIP power-up pos=untrusted
+00:00:00.99 safety: [    0.000000] external channel invalid: ext-disconnected
+00:00:00.99 safety: [    0.000000] also encoder-fault (latched reason unchanged) on az pos=untrusted
+00:00:00.99 safety: [    0.000000] also ext-fault (latched reason unchanged) (ext-disconnected) pos=untrusted
+00:00:00.99 macb: Link is down
+00:00:00.99 status: status interface on UDP port 5002 (XREQ v1/v2, XSET)
+00:00:00.99 safety: [    0.001000] POS above 2048 pos=16302623
+00:00:00.99 safety: [    0.002000] encoder fault declared (idle-low) on el pos=16302623
+00:00:01.99 safety: [    1.000000] STATUS tripped: power-up pos=16302623 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=327us gap_max=1000us tol=0.100000 az=+230.5 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5
+00:00:02.99 safety: [    2.000000] STATUS tripped: power-up pos=16302623 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=327us gap_max=1000us tol=0.100000 az=+230.5 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5
+00:00:03.39 icmp: Destination host unreachable: 192.168.3.10
+00:00:03.99 safety: [    3.000000] STATUS tripped: power-up pos=16302623 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=327us gap_max=1000us tol=0.100000 az=+230.5 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5
+00:00:04.99 safety: [    4.001000] STATUS tripped: power-up pos=16302623 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=327us gap_max=1000us tol=0.100000 az=+230.5 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5
+00:00:05.84 icmp: Destination host unreachable: 192.168.3.10
+00:00:05.99 safety: [    5.001000] STATUS tripped: power-up pos=16302623 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=327us gap_max=1000us tol=0.100000 az=+230.5 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5
+00:00:06.99 safety: [    6.001000] STATUS tripped: power-up pos=16302623 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=327us gap_max=1000us tol=0.100000 az=+230.5 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5
+00:00:07.99 safety: [    7.001000] STATUS tripped: power-up pos=16302623 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=327us gap_max=1000us tol=0.100000 az=+230.5 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5
+00:00:08.29 icmp: Destination host unreachable: 192.168.3.10
+00:00:08.99 safety: [    8.001000] STATUS tripped: power-up pos=16302623 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=327us gap_max=1000us tol=0.100000 az=+230.5 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5
+00:00:09.99 safety: [    9.002000] STATUS tripped: power-up pos=16302623 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=327us gap_max=1000us tol=0.100000 az=+230.5 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5
+00:00:10.74 icmp: Destination host unreachable: 192.168.3.10
+00:00:10.99 safety: [   10.001000] STATUS tripped: power-up pos=16302623 ext=ext-disconnected ssi_bad=0 ext_rej=0 cyc_max=327us gap_max=1000us tol=0.100000 az=+230.5 el=untrusted cell=none inhibit=1 cause=position map=799f9bdd394345e5
+00:00:10.99 kernel: diag: events dropped 0, ext mailbox retries-exhausted 0, torn snapshots 0, status answered 0 malformed 0 limited 0, ext accepted 0 rejected 0 (size 0 format 0 range 0) losses 0
+00:00:10.99 kernel: diag: boot id 3B6ABEF6, XSET forwarded 0, not applied 0 (bad HMAC 0, malformed 0, rate-limited 0, rejected 0), timeouts 0

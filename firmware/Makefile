@@ -7,7 +7,7 @@ OBJS = main.o kernel.o diag_psci.o diag_psci_probe.o safety_core.o hal_circle.o 
        $(CORE)/sha256.o $(CORE)/hmac_sha256.o $(CORE)/json_lite.o $(CORE)/ext_message.o $(CORE)/zmtp_codec.o \
        $(CORE)/status_codec.o $(CORE)/types.o $(CORE)/ssi_frame.o $(CORE)/encoder_monitor.o \
        $(CORE)/ext_channel.o $(CORE)/cross_check.o $(CORE)/limit_monitor.o \
-       $(CORE)/supervisor.o $(CORE)/monitor.o $(CORE)/text.o $(CORE)/zone.o
+       $(CORE)/supervisor.o $(CORE)/monitor.o $(CORE)/log_format.o $(CORE)/text.o $(CORE)/zone.o
 
 LIBS = $(CIRCLEHOME)/lib/usb/libusb.a \
        $(CIRCLEHOME)/lib/input/libinput.a \

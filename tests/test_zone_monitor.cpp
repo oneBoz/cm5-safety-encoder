@@ -2,6 +2,7 @@
 // cycle by cycle like core 1 (tasks 3.2-3.5; spec zone-inhibit scenarios).
 #include "test.h"
 #include "fakes.h"
+#include "core/log_format.h"
 #include "core/monitor.h"
 #include "core/sha256.h"
 #include "core/text.h"

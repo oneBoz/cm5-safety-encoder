@@ -191,7 +191,7 @@ svg .ah{fill:var(--mute)}
       <div class="lbl">Created in Initialize()</div>
       <div>m_pNetEnc : CNetSubSystem <span class="n">(eth0, encoder network)</span> &middot; m_pNetFe : CNetSubSystem <span class="n">(USB NIC, frontend)</span></div>
       <div>m_pZmq : ZmqSubTask &middot; m_pStatus : StatusServerTask</div>
-      <div>m_pSsi, m_pSsiEl : BitBangSsiPort &middot; m_pRelay : GpioRelay &middot; m_pInhibit : GpioInhibit <span class="n">(handed to SafetyCore)</span></div>
+      <div>m_Core1Hw : Core1Hardware <span class="n">(ssi, ssiEl : BitBangSsiPort &middot; relay : GpioRelay &middot; inhibit : GpioInhibit; handed to SafetyCore)</span></div>
       <div>m_pSafety : SafetyCore &middot; m_pRunner : CSafetyCoreRunner <span class="n">(CMultiCoreSupport; starts core 1)</span></div>
     </div>
     <div class="sec">
@@ -205,7 +205,7 @@ svg .ah{fill:var(--mute)}
     <div class="sec">
       <div class="lbl">Other</div>
       <div>PanicHandler() &middot; m_Console : ConsoleReader <span class="n">(firmware/console_reader.h, host-tested)</span></div>
-      <div class="n">CSafetyCoreRunner lives in firmware/core1_runner.h; the DIAG=psci probe in firmware/diag_psci_probe.cpp</div>
+      <div class="n">CSafetyCoreRunner lives in firmware/core1_runner.h; the DIAG=psci probe in firmware/diag_psci_probe.cpp; the log text (FormatEvent, FormatStatus, FormatZoneMapLine, FormatTolChange) in core/log_format.h</div>
     </div>
   </div>
 
@@ -232,17 +232,20 @@ svg .ah{fill:var(--mute)}
         <div>m_guard : SetGuard <span class="n">(HMAC, rate limit)</span></div>
         <div>m_requester : TolRequester</div>
         <div>m_torn, m_setTimeouts</div></div>
-      <div class="sec"><div class="lbl">Methods</div><div>Run() &middot; HandleSet()</div></div>
+      <div class="sec"><div class="lbl">Methods</div><div>Run() &middot; HandleSet() &middot; ForwardAndWait()</div></div>
     </div>
     <div class="card c1">
       <div class="hd"><b>SafetyCore</b><i>core 1</i></div>
       <div class="sec"><div class="lbl">Fields</div>
-        <div>m_ssi, m_ssiEl : ISsiPort</div>
-        <div>m_relay, m_inhibit : IRelayOutput</div>
+        <div>m_ssi, m_ssiEl : BitBangSsiPort</div>
+        <div>m_relay : GpioRelay &middot; m_inhibit : GpioInhibit</div>
         <div>m_clock : CircleClock</div>
         <div>m_watchdog : CircleWatchdog</div>
-        <div>m_monitor : Monitor</div></div>
-      <div class="sec"><div class="lbl">Methods</div><div>Run() <span class="n">(1 ms loop, never returns)</span></div></div>
+        <div>m_monitor : Monitor</div>
+        <div>m_ext, m_tol, m_lastAck, m_worstUs, m_next <span class="n">(cycle state)</span></div></div>
+      <div class="sec"><div class="lbl">Methods</div>
+        <div>SafetyCore(Core1Hardware) &middot; Run() <span class="n">(1 ms loop, never returns)</span></div>
+        <div>Start() &middot; WaitNextTick() &middot; ReadInputs() &rarr; ReadFrames() &middot; ApplyTolRequest() &middot; DriveOutputs() &middot; Publish() &middot; FaultTestHangCore1() <span class="n">(FAULT=hang-core1 only)</span></div></div>
     </div>
   </div>
 
@@ -404,7 +407,7 @@ svg .ah{fill:var(--mute)}
 <div class="scroll"><table>
 <tr><th>Method</th><th>Inputs</th><th>Outputs</th></tr>
 <tr><td><code>Run()</code></td><td>UDP datagram on :5002 (blocks this task only)</td><td>Reads the latest snapshot (counts torn reads). <code>XSET</code> goes to <code>HandleSet</code>; anything else goes to <code>StatusResponder::Handle</code>, which sends an <code>XRSP</code> (rate-limited)</td></tr>
-<tr><td><code>HandleSet()</code></td><td>XSET packet and the current snapshot</td><td><code>SetGuard::Check</code> (HMAC, boot id, counter, rate limit). Ignore: no reply, log only. Forward: <code>TolRequester::Post</code> to <code>g_Shared.tolRequest</code>, then poll <code>tolResult</code> for up to 5&nbsp;ms. Either way it sends an <code>XSAK</code> and logs a <code>TOL ...</code> line.</td></tr>
+<tr><td><code>HandleSet()</code></td><td>XSET packet and the current snapshot</td><td><code>SetGuard::Check</code> (HMAC, boot id, counter, rate limit). Ignore: no reply, log only. Forward: <code>ForwardAndWait()</code> posts to <code>g_Shared.tolRequest</code> with <code>TolRequester::Post</code>, then polls <code>tolResult</code> for up to 5&nbsp;ms (no answer: <code>Timeout</code>). Either way it sends an <code>XSAK</code> and logs a <code>TOL ...</code> line.</td></tr>
 </table></div>
 <p class="src">Accessors (<code>Responder()</code>, <code>Guard()</code>, <code>TornSnapshots()</code>, <code>SetTimeouts()</code>) only feed the <code>diag:</code> lines printed every 10&nbsp;s.</p>
 
@@ -412,7 +415,8 @@ svg .ah{fill:var(--mute)}
 <div class="scroll"><table>
 <tr><th>Method</th><th>Inputs</th><th>Outputs</th></tr>
 <tr><td><code>CSafetyCoreRunner::Run(nCore)</code></td><td>core number</td><td>Core 1 calls <code>SafetyCore::Run()</code> and never returns; cores 2 and 3 return and stay idle</td></tr>
-<tr><td><code>SafetyCore::Run()</code></td><td>SSI pins; <code>g_Shared</code> ext, ackRequests, heartbeat, tolRequest</td><td>Relay and inhibit pins, watchdog kicks; <code>g_Shared</code> snapshot, events, tolResult (<a href="#core1">section 6</a>)</td></tr>
+<tr><td><code>SafetyCore(hw)</code></td><td><code>Core1Hardware</code> from <code>CKernel::CreateCore1Hardware()</code></td><td>Keeps the GPIO objects; builds the <code>Monitor</code> (zone build: with the zone map)</td></tr>
+<tr><td><code>SafetyCore::Run()</code></td><td>SSI pins; <code>g_Shared</code> ext, ackRequests, heartbeat, tolRequest</td><td>Relay and inhibit pins, watchdog kicks; <code>g_Shared</code> snapshot, events, tolResult. <code>Start()</code>, then the steps of <a href="#core1">section 6</a></td></tr>
 </table></div>
 
 <h3>Monitor (core/, pure function per cycle)</h3>
@@ -491,15 +495,15 @@ svg .ah{fill:var(--mute)}
 <h2 id="core1">6. Core 1 cycle: SafetyCore::Run(), every 1 ms</h2>
 <div class="loop c1">
   <div class="title">SafetyCore::Run()</div>
-  <div class="pre">Before the loop: relay low, inhibit low, watchdog started (1&nbsp;s), <code>core1Started = 1</code>. No interrupts, no networking, no logging on this core.</div>
+  <div class="pre"><b>Start()</b>, before the loop: relay low, inhibit low, watchdog started (1&nbsp;s), <code>core1Started = 1</code>. No interrupts, no networking, no logging on this core.</div>
   <ol class="steps">
-    <li><span class="no">1</span><span class="what">Busy-wait for the next 1&nbsp;ms tick</span><span class="io"><span class="rd">CircleClock</span></span></li>
-    <li><span class="no">2</span><span class="what">Read the SSI frame(s)</span><span class="io"><span class="rd">encoder pins (bit-banged, 25 clocks, 200&nbsp;kHz)</span><span class="wr">in.ssi / in.ssiEl</span></span></li>
-    <li><span class="no">3</span><span class="what">Read the shared inputs</span><span class="io"><span class="rd">g_Shared.ext (on failure keep the old copy; it ages and times out), ackRequests, heartbeat</span><span class="wr">in.ext, in.ackRequest, in.heartbeat</span></span></li>
-    <li><span class="no">3b</span><span class="what"><b>TolApplier.Step</b></span><span class="io"><span class="rd">g_Shared.tolRequest</span><span class="wr">Monitor.SetTolerance &rarr; g_Shared.tolResult</span></span></li>
+    <li><span class="no">1</span><span class="what"><b>WaitNextTick()</b>: busy-wait for the next 1&nbsp;ms tick</span><span class="io"><span class="rd">CircleClock</span></span></li>
+    <li><span class="no">2</span><span class="what"><b>ReadInputs()</b> &rarr; ReadFrames(): read the SSI frame(s)</span><span class="io"><span class="rd">encoder pins (bit-banged, 25 clocks, 200&nbsp;kHz)</span><span class="wr">in.ssi / in.ssiEl</span></span></li>
+    <li><span class="no">3</span><span class="what"><b>ReadInputs()</b>: read the shared inputs</span><span class="io"><span class="rd">g_Shared.ext (on failure keep the old copy; it ages and times out), ackRequests, heartbeat</span><span class="wr">in.ext, in.ackRequest, in.heartbeat</span></span></li>
+    <li><span class="no">3b</span><span class="what"><b>ApplyTolRequest()</b>: TolApplier.Step</span><span class="io"><span class="rd">g_Shared.tolRequest</span><span class="wr">Monitor.SetTolerance &rarr; g_Shared.tolResult</span></span></li>
     <li><span class="no">4</span><span class="what"><b>out = Monitor.Step(in)</b> (decide)</span><span class="io"><span class="wr">relay, inhibitHigh, healthy, snapshot, events</span></span></li>
-    <li><span class="no">5</span><span class="what">Drive, read back, drive again</span><span class="io"><span class="wr">relay / inhibit pins</span><span class="rd">ReadBack() &rarr; Monitor.CheckOutput(s): a pin that disagrees trips, then both are driven low</span></span></li>
-    <li><span class="no">6</span><span class="what">Publish</span><span class="io"><span class="wr">worstCycleUs; g_Shared.snapshot.Write; events.Push for each event</span></span></li>
+    <li><span class="no">5</span><span class="what"><b>DriveOutputs()</b>: drive, read back, drive again</span><span class="io"><span class="wr">relay / inhibit pins</span><span class="rd">ReadBack() &rarr; Monitor.CheckOutput(s): a pin that disagrees trips, then both are driven low</span></span></li>
+    <li><span class="no">6</span><span class="what"><b>Publish()</b></span><span class="io"><span class="wr">worstCycleUs; g_Shared.snapshot.Write; events.Push for each event</span></span></li>
     <li><span class="no">7</span><span class="what">If <b>out.healthy</b>: watchdog.Kick()</span><span class="io">otherwise no kick, and the board resets within 1&nbsp;s</span></li>
   </ol>
   <div class="back">back to step 1</div>

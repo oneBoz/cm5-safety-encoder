@@ -2,6 +2,7 @@
 // cycle by cycle like core 1 does, with fakes for the relay.
 #include "test.h"
 #include "fakes.h"
+#include "core/log_format.h"
 #include "core/monitor.h"
 #include "core/text.h"
 #include <string>

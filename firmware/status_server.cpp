@@ -2,6 +2,7 @@
 #include "firmware/status_server.h"
 #include "firmware/tol_key.h"
 #include "core/config.h"
+#include "core/log_format.h"
 #include "core/monitor.h"
 #include <circle/logger.h>
 #include <circle/net/in.h>
@@ -18,6 +19,19 @@ StatusServerTask::StatusServerTask(CNetSubSystem *net, uint32_t bootId)
     : CTask(TASK_STACK_SIZE, TRUE), m_net(net), m_responder(cfg::STATUS_MAX_REPLIES_PER_S),
       m_guard(bootId, kTolKey, sizeof kTolKey), m_torn(0), m_setTimeouts(0), m_ignoredLogged(0) {
     SetName("status");
+}
+
+// Posts the request to core 1 and waits up to RESULT_WAIT_US for its answer.
+TolChange StatusServerTask::ForwardAndWait(uint32_t valueUrad, const StatusSnapshot &snap) {
+    uint32_t seq = m_requester.Post(g_Shared.tolRequest, valueUrad);
+    TolChange c{};
+    for (unsigned waited = 0; waited <= RESULT_WAIT_US; waited += RESULT_POLL_US) {
+        if (TolRequester::Poll(g_Shared.tolResult, seq, &c)) return c;
+        CScheduler::Get()->usSleep(RESULT_POLL_US);
+    }
+    // Outcome unknown: the request is not withdrawn (design D2).
+    m_setTimeouts++;
+    return TolChange{TolResult::Timeout, snap.activeTolUrad, snap.activeTolUrad, snap.tolGeneration};
 }
 
 void StatusServerTask::HandleSet(CSocket &sock, const uint8_t *req, size_t len, const CIPAddress &from,
@@ -42,20 +56,7 @@ void StatusServerTask::HandleSet(CSocket &sock, const uint8_t *req, size_t len, 
 
     TolChange c{d.result, snap.activeTolUrad, snap.activeTolUrad, snap.tolGeneration};
     if (d.action == SetGuard::Action::Forward) {
-        uint32_t seq = m_requester.Post(g_Shared.tolRequest, d.req.valueUrad);
-        bool answered = false;
-        for (unsigned waited = 0; waited <= RESULT_WAIT_US; waited += RESULT_POLL_US) {
-            if (TolRequester::Poll(g_Shared.tolResult, seq, &c)) {
-                answered = true;
-                break;
-            }
-            CScheduler::Get()->usSleep(RESULT_POLL_US);
-        }
-        if (!answered) {
-            // Outcome unknown: the request is not withdrawn (design D2).
-            c = TolChange{TolResult::Timeout, snap.activeTolUrad, snap.activeTolUrad, snap.tolGeneration};
-            m_setTimeouts++;
-        }
+        c = ForwardAndWait(d.req.valueUrad, snap);
         m_guard.CountResult(c.result);
     }
 

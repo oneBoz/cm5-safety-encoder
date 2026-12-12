@@ -6,18 +6,37 @@
 
 #include "core/monitor.h"
 #include "firmware/hal_circle.h"
+#include "firmware/tol_exchange.h"
 
 namespace se {
 
+// Core 1's GPIO objects: created on core 0, used only by core 1 afterwards.
+struct Core1Hardware {
+    BitBangSsiPort *ssi = nullptr;      // azimuth; with a shared clock also elevation
+    BitBangSsiPort *ssiEl = nullptr;    // elevation on its own clock (zone build), else null
+    GpioRelay      *relay = nullptr;
+    GpioInhibit    *inhibit = nullptr;  // zone build only
+};
+
 class SafetyCore {
 public:
-    // Zone build: ssiEl is the elevation port (nullptr with a shared clock:
-    // ssi then reads both data lines), inhibit the inhibit output.
-    SafetyCore(BitBangSsiPort *ssi, GpioRelay *relay, BitBangSsiPort *ssiEl = nullptr,
-               GpioInhibit *inhibit = nullptr);
+    explicit SafetyCore(const Core1Hardware &hw);
     void Run();  // never returns
 
 private:
+    void Start();
+    uint64_t WaitNextTick();
+    MonitorInputs ReadInputs(uint64_t now);
+    void ReadFrames(MonitorInputs *in);
+    void ApplyTolRequest();
+    void DriveOutputs(MonitorOutputs *out);
+    void Publish(MonitorOutputs *out, uint64_t now);
+#ifdef SE_FAULT_HANG_CORE1
+    void FaultTestHangCore1(const MonitorOutputs &out, uint64_t now);
+#else
+    void FaultTestHangCore1(const MonitorOutputs &, uint64_t) {}
+#endif
+
     BitBangSsiPort *m_ssi;
     GpioRelay      *m_relay;
     BitBangSsiPort *m_ssiEl;
@@ -25,6 +44,16 @@ private:
     CircleClock     m_clock;
     CircleWatchdog  m_watchdog;
     Monitor         m_monitor;
+
+    // Cycle state, set by Start().
+    ExtInput   m_ext{};        // last good mailbox copy
+    TolApplier m_tol;
+    uint32_t   m_lastAck = 0;  // ackRequests seen last cycle
+    uint32_t   m_worstUs = 0;  // longest cycle so far
+    uint64_t   m_next = 0;     // start of the next cycle
+#ifdef SE_FAULT_HANG_CORE1
+    uint64_t   m_runSince = 0;
+#endif
 };
 
 } // namespace se

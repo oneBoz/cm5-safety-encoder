@@ -182,31 +182,6 @@ private:
     char           m_sha16[17] = {};
 };
 
-// Log line for an event, e.g.
-//   "[   12.345678] TRIP over-limit pos=200001"
-//   "[   12.345678] TRIP ext-fault (ext-timeout) pos=150000"
-//   "[   12.345678] ack rejected: over-limit pos=200001"
-//   "[   12.345678] POS above 2048 pos=2050"
-//   "[   12.345678] POS back at or below 2032 pos=2000"
-size_t FormatEvent(const MonitorEvent &e, char *buf, size_t cap);
-
-// Boot line of the zone build (spec zone-inhibit, "Boot log"), e.g.
-//   "ZONE map 540x90 @1.0deg sha=3f9c0a12b7d4e855"
-// with " HASH MISMATCH: the board stays tripped" appended if the start-up
-// check failed.
-size_t FormatZoneMapLine(const ZoneMap *m, bool hashOk, char *buf, size_t cap);
-
-// Periodic status line, e.g.
-//   "[    5.000000] STATUS running pos=150000 yaw=+0.500000 pitch=+0.100000
-//    ssi_bad=0 ext_rej=0 cyc_max=42us"
-size_t FormatStatus(const StatusSnapshot &s, uint64_t nowUs, char *buf, size_t cap);
-
-// Log line for a tolerance set request that passed authentication, e.g.
-//   "[   12.345678] TOL 0.100000 -> 0.050000 rad (gen 1) from 192.168.2.44"
-//   "[   12.345678] TOL request 0.200000 rad from 192.168.2.44 not applied: running (active 0.100000)"
-size_t FormatTolChange(uint64_t timeUs, uint32_t requestedUrad, const TolChange &c,
-                       const uint8_t ip[4], char *buf, size_t cap);
-
 } // namespace se
 
 #endif

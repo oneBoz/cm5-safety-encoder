@@ -25,6 +25,7 @@
 // Safety-cycle time is virtual (exactly 1 ms per cycle, paced by the wall
 // clock), so the Mac's scheduler cannot cause overrun trips. Log lines match
 // the firmware's.
+#include "core/log_format.h"
 #include "core/monitor.h"
 #include "core/status_codec.h"
 #include "core/text.h"

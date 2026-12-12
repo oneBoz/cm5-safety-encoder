@@ -1,6 +1,7 @@
 // add-az-el-zone-inhibit 3.6: status response version 4 (design D8), the zone
 // fields of the STATUS line and the ZONE boot line.
 #include "test.h"
+#include "core/log_format.h"
 #include "core/monitor.h"
 #include "core/status_codec.h"
 #include <cstring>

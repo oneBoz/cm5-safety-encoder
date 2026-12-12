@@ -26,8 +26,10 @@ See proposal.md (Why) for the motivation. The facts that shape the approach:
 - Pins and timing do not change: relay GPIO17, azimuth SSI clock GPIO11 and data GPIO9,
   elevation SSI data GPIO10 (clock GPIO5 when not shared), inhibit GPIO27. The cycle
   stays 1000 µs, the watchdog 1 s, the overrun gap and heartbeat timeouts as in
-  `core/config.h`. The last measured worst cycle is 164 µs (`ZONE=1`, 2026-12-12). The
-  cycle budget this design allows is 250 µs, under a quarter of the cycle.
+  `core/config.h`. The last measured worst cycles (2026-12-12) are 164 µs for the default
+  build (`refactor-kernel-structure/baseline.log`) and 327 µs for `ZONE=1` with a
+  separate elevation clock (`refz.img`, two SSI reads per cycle). The budget: each
+  build stays within 20 µs of its own pre-change value, well under the 1000 µs cycle.
 
 ## Goals / Non-Goals
 
@@ -70,9 +72,11 @@ void SafetyCore::Run() {
 - The loop state that is local today (`ext`, `tol`, `lastAck`, `worstUs`, `next`) becomes
   private members. `Start()` sets `next` and `lastAck` where `Run()` sets them today, so
   the first tick and the first ack comparison happen as before.
-- The step methods are private, defined in `safety_core.cpp` and called once each, so
-  GCC at `-O2` inlines them. The board check on `cyc_max` confirms that, rather than
-  relying on it.
+- The step methods are private and defined in `safety_core.cpp`. GCC keeps
+  `ReadInputs`, `ApplyTolRequest`, `DriveOutputs` and `Publish` as separate functions
+  (they have external linkage) and inlines `WaitNextTick`. That costs four calls per
+  cycle, tens of nanoseconds against a 164 µs cycle. The board check on `cyc_max`
+  confirms the timing.
 - `FaultTestHangCore1` follows `FaultTestHangCore0`: its body is inside
   `#ifdef SE_FAULT_HANG_CORE1`, with an empty inline function otherwise. Its `static`
   start time becomes a member under the same `#ifdef`.
@@ -144,6 +148,9 @@ const se::ExtCounters &zc = m_pZmq ? m_pZmq->Counters() : kNoExt;
 const se::StatusResponder &sr = m_pStatus ? m_pStatus->Responder() : kNoStatus;
 ```
 
+- The two defaults are file-scope statics in `kernel.cpp`, built by Circle's static
+  constructors at start-up. A function-local `static` with a constructor would need a
+  thread-safe initialisation guard, which this bare-metal build should not depend on.
 - The `Write` call then uses `zc.` and `sr.` fields, with the same format string and
   arguments in the same order. `TornSnapshots()` keeps its own ternary, because it is a
   single value.
@@ -180,8 +187,8 @@ the `TOL` log line. The wait limit and the poll interval stay `RESULT_WAIT_US` a
   `git show main:firmware/safety_core.cpp` step by step. The `FAULT=hang-core0` and
   `FAULT=hang-core1` images must still drop the relay and restart through the watchdog.
 - **[Members instead of locals make the cycle slower]** (memory loads instead of
-  registers) → `cyc_max` on the board must stay within 20 µs of the 164 µs baseline and
-  under the 250 µs budget. If it does not, the hot state goes back to locals in `Run()`
+  registers) → `cyc_max` on the board must stay within 20 µs of the same build's pre-change value
+  (164 µs default, 327 µs `ZONE=1`). If it does not, the hot state goes back to locals in `Run()`
   and is passed to the steps by reference.
 - **[The `Monitor` code changes by accident during the `Format*` move]** → The
   `Monitor::` disassembly is compared (D4), and the host tests run.

@@ -1,6 +1,7 @@
 // firmware/kernel.cpp
 #include "firmware/kernel.h"
 #include "core/config.h"
+#include "core/log_format.h"
 #include "core/monitor.h"
 #include "firmware/boot_id.h"
 #include "firmware/diag_psci_probe.h"
@@ -94,20 +95,20 @@ void CKernel::LogBuildInfo() {
 
 void CKernel::CreateCore1Hardware() {
     // Hardware owned by core 1: relay output-low, SSI clock idle high.
-    m_pRelay = new se::GpioRelay();
+    m_Core1Hw.relay = new se::GpioRelay();
 #if CFG_ZONE_INHIBIT
     // Zone build: inhibit output-low; elevation on its own clock or sampled
     // on the azimuth clock (design D2).
-    m_pInhibit = new se::GpioInhibit();
+    m_Core1Hw.inhibit = new se::GpioInhibit();
     if (se::cfg::EL_SSI_SHARED_CLOCK) {
-        m_pSsi = new se::BitBangSsiPort(se::cfg::GPIO_SSI_CLOCK, se::cfg::GPIO_SSI_DATA,
-                                        se::cfg::GPIO_EL_SSI_DATA);
+        m_Core1Hw.ssi = new se::BitBangSsiPort(se::cfg::GPIO_SSI_CLOCK, se::cfg::GPIO_SSI_DATA,
+                                               se::cfg::GPIO_EL_SSI_DATA);
     } else {
-        m_pSsi = new se::BitBangSsiPort();
-        m_pSsiEl = new se::BitBangSsiPort(se::cfg::GPIO_EL_SSI_CLOCK, se::cfg::GPIO_EL_SSI_DATA);
+        m_Core1Hw.ssi = new se::BitBangSsiPort();
+        m_Core1Hw.ssiEl = new se::BitBangSsiPort(se::cfg::GPIO_EL_SSI_CLOCK, se::cfg::GPIO_EL_SSI_DATA);
     }
 #else
-    m_pSsi = new se::BitBangSsiPort();
+    m_Core1Hw.ssi = new se::BitBangSsiPort();
 #endif
 }
 
@@ -204,7 +205,7 @@ boolean CKernel::StartCore1() {
     CleanToPointOfCoherency(MEM_KERNEL_START, MEM_HEAP_START + 64 * MEGABYTE - MEM_KERNEL_START);
 
     // Core 1 last, after all core-0 initialisation.
-    m_pSafety = new se::SafetyCore(m_pSsi, m_pRelay, m_pSsiEl, m_pInhibit);
+    m_pSafety = new se::SafetyCore(m_Core1Hw);
     m_pRunner = new CSafetyCoreRunner(CMemorySystem::Get(), m_pSafety);
     if (!m_pRunner->Initialize()) {
         m_Logger.Write(From, LogPanic, "cannot start core 1");
@@ -290,7 +291,13 @@ void CKernel::EverySecond() {
     if (++m_Seconds % 10 == 0) LogDiagnostics();
 }
 
+// Zero counters for a task that is not running.
+static const se::ExtCounters kNoExt{};
+static const se::StatusResponder kNoStatus(0);
+
 void CKernel::LogDiagnostics() {
+    const se::ExtCounters &zc = m_pZmq ? m_pZmq->Counters() : kNoExt;
+    const se::StatusResponder &sr = m_pStatus ? m_pStatus->Responder() : kNoStatus;
     m_Logger.Write(From, LogNotice,
                    "diag: events dropped %llu, ext mailbox retries-exhausted %u, "
                    "torn snapshots %u, status answered %u malformed %u limited %u, "
@@ -298,15 +305,9 @@ void CKernel::LogDiagnostics() {
                    (unsigned long long)se::g_Shared.events.Dropped(),
                    se::AtomicGet(&se::g_Shared.extMailboxReadFailures),
                    m_pStatus ? m_pStatus->TornSnapshots() : 0,
-                   m_pStatus ? m_pStatus->Responder().answered : 0,
-                   m_pStatus ? m_pStatus->Responder().malformed : 0,
-                   m_pStatus ? m_pStatus->Responder().rateLimited : 0,
-                   m_pZmq ? m_pZmq->Counters().accepted : 0,
-                   m_pZmq ? m_pZmq->Counters().Rejected() : 0,
-                   m_pZmq ? m_pZmq->Counters().rejectedSize : 0,
-                   m_pZmq ? m_pZmq->Counters().rejectedFormat : 0,
-                   m_pZmq ? m_pZmq->Counters().rejectedRange : 0,
-                   m_pZmq ? m_pZmq->Counters().connectionLosses : 0);
+                   sr.answered, sr.malformed, sr.rateLimited,
+                   zc.accepted, zc.Rejected(), zc.rejectedSize, zc.rejectedFormat,
+                   zc.rejectedRange, zc.connectionLosses);
     if (m_pStatus) {
         const se::SetGuard &g = m_pStatus->Guard();
         m_Logger.Write(From, LogNotice,
