@@ -195,8 +195,17 @@ svg .ah{fill:var(--mute)}
       <div>m_pSafety : SafetyCore &middot; m_pRunner : CSafetyCoreRunner <span class="n">(CMultiCoreSupport; starts core 1)</span></div>
     </div>
     <div class="sec">
-      <div class="lbl">Methods</div>
-      <div>Initialize() &middot; Run() &middot; PollConsole() &middot; DrainEvents() &middot; StatusLine() &middot; PanicHandler()</div>
+      <div class="lbl">Initialize() steps, in order</div>
+      <div>ForceOutputsSafe() &middot; StartCircleServices() &middot; LogBuildInfo() &middot; CreateCore1Hardware() &middot; StartNetworks() &middot; FinishBootId() &middot; CreateTasks() &middot; StartCore1()</div>
+    </div>
+    <div class="sec">
+      <div class="lbl">Run() loop steps</div>
+      <div>StartTasks() &middot; Heartbeat() &middot; PollConsole() &middot; DrainEvents() &middot; EverySecond() &rarr; StatusLine(), LogDiagnostics() &middot; FaultTestHangCore0() <span class="n">(FAULT=hang-core0 only)</span></div>
+    </div>
+    <div class="sec">
+      <div class="lbl">Other</div>
+      <div>PanicHandler() &middot; m_Console : ConsoleReader <span class="n">(firmware/console_reader.h, host-tested)</span></div>
+      <div class="n">CSafetyCoreRunner lives in firmware/core1_runner.h; the DIAG=psci probe in firmware/diag_psci_probe.cpp</div>
     </div>
   </div>
 
@@ -361,11 +370,21 @@ svg .ah{fill:var(--mute)}
 <h3>CKernel (core 0 main task)</h3>
 <div class="scroll"><table>
 <tr><th>Method</th><th>Inputs</th><th>Outputs / effect</th></tr>
-<tr><td><code>Initialize()</code></td><td>config constants (<code>core/config.h</code>)</td><td>1. Forces the relay latch low and arms a 15&nbsp;s start-up watchdog. 2. Brings up the interrupt controller, serial, logger and timer. 3. Creates the GPIO objects for core 1. 4. Starts USB and both network stacks. 5. Computes the boot id (hash of timing jitter and hardware random words). 6. Creates the two tasks. 7. Cleans the caches out to DRAM so core 1 sees the objects. 8. Starts core 1 last. Returns FALSE if anything fatal fails; <code>main()</code> then forces the relay low and halts.</td></tr>
+<tr><td><code>Initialize()</code></td><td>config constants (<code>core/config.h</code>)</td><td>Calls the steps below in order. Returns FALSE if a fatal step fails; <code>main()</code> then forces the relay low and halts.</td></tr>
+<tr><td><code>&nbsp;&nbsp;ForceOutputsSafe()</code></td><td>&mdash;</td><td>Relay (and inhibit) latch low before any pin is an output; 15&nbsp;s start-up watchdog. First, before anything can fail or hang.</td></tr>
+<tr><td><code>&nbsp;&nbsp;StartCircleServices()</code></td><td>&mdash;</td><td>Interrupt controller, serial (115200), logger, timer; registers the panic handler. Fatal on failure.</td></tr>
+<tr><td><code>&nbsp;&nbsp;LogBuildInfo()</code></td><td>config constants</td><td>Banner and window/tolerance lines; zone map lines in the zone build</td></tr>
+<tr><td><code>&nbsp;&nbsp;CreateCore1Hardware()</code></td><td>&mdash;</td><td>GpioRelay, BitBangSsiPort(s), GpioInhibit (zone build), handed to core 1 later</td></tr>
+<tr><td><code>&nbsp;&nbsp;StartNetworks(bootId)</code></td><td>boot-id collector</td><td>On-board Ethernet and USB (fatal on failure), then the encoder and frontend stacks (non-fatal: a missing one stays null). Takes boot-id timing samples between steps.</td></tr>
+<tr><td><code>&nbsp;&nbsp;FinishBootId(bootId)</code></td><td>boot-id collector</td><td>Adds hardware random words, sets <code>m_BootId</code>, logs it</td></tr>
+<tr><td><code>&nbsp;&nbsp;CreateTasks()</code></td><td>network stacks</td><td>ZmqSubTask and StatusServerTask, created suspended</td></tr>
+<tr><td><code>&nbsp;&nbsp;StartCore1()</code></td><td>&mdash;</td><td>Optional PSCI probe (DIAG=psci), cache clean to DRAM, then SafetyCore on core 1. Fatal on failure.</td></tr>
 <tr><td><code>Run()</code></td><td>&mdash;</td><td>Starts the tasks, then loops forever (<a href="#core0">section 5</a>)</td></tr>
-<tr><td><code>PollConsole()</code></td><td>bytes from the UART</td><td>Builds a line; <code>"ack"</code> increments <code>g_Shared.ackRequests</code>; anything else logs "unknown command"</td></tr>
+<tr><td><code>PollConsole()</code></td><td>bytes from the UART</td><td>Feeds them to <code>ConsoleReader</code>; a finished <code>"ack"</code> line increments <code>g_Shared.ackRequests</code>; anything else logs "unknown command"</td></tr>
 <tr><td><code>DrainEvents()</code></td><td><code>g_Shared.events</code></td><td>One log line per <code>MonitorEvent</code> (trips logged as warnings)</td></tr>
+<tr><td><code>EverySecond()</code></td><td>timer ticks</td><td>Once a second: <code>StatusLine()</code>; every 10th second: <code>LogDiagnostics()</code></td></tr>
 <tr><td><code>StatusLine()</code></td><td><code>g_Shared.snapshot</code></td><td>One <code>STATUS ...</code> log line per second</td></tr>
+<tr><td><code>LogDiagnostics()</code></td><td>task counters, <code>g_Shared</code></td><td>The two <code>diag:</code> lines every 10&nbsp;s</td></tr>
 <tr><td><code>PanicHandler()</code></td><td>any Circle panic</td><td>Forces the relay low at register level, arms the watchdog, so the board restarts within 1&nbsp;s</td></tr>
 </table></div>
 
@@ -455,14 +474,14 @@ svg .ah{fill:var(--mute)}
 <h2 id="core0">5. Core 0 loop: CKernel::Run(), about every 5 ms</h2>
 <div class="loop c0">
   <div class="title">CKernel::Run()</div>
-  <div class="pre">Before the loop: <code>m_pZmq-&gt;Start()</code>, <code>m_pStatus-&gt;Start()</code> (tasks are created suspended).</div>
+  <div class="pre">Before the loop: <code>StartTasks()</code> starts ZmqSubTask and StatusServerTask (they are created suspended).</div>
   <ol class="steps">
-    <li><span class="no">1</span><span class="what"><b>heartbeat++</b></span><span class="io"><span class="wr">g_Shared.heartbeat (core 1 checks core 0 is alive)</span></span></li>
-    <li><span class="no">2</span><span class="what">Log "core1 alive" once</span><span class="io"><span class="rd">g_Shared.core1Started</span></span></li>
-    <li><span class="no">3</span><span class="what"><b>PollConsole()</b></span><span class="io"><span class="rd">UART bytes</span><span class="wr">g_Shared.ackRequests++ on "ack"</span></span></li>
-    <li><span class="no">4</span><span class="what"><b>DrainEvents()</b></span><span class="io"><span class="rd">g_Shared.events</span><span class="wr">log lines (TRIP, ack, ZONE, POS ...)</span></span></li>
-    <li><span class="no">5</span><span class="what">Every 1&nbsp;s: <b>StatusLine()</b></span><span class="io"><span class="rd">g_Shared.snapshot</span><span class="wr">"STATUS running pos=..."</span></span></li>
-    <li><span class="no">6</span><span class="what">Every 10&nbsp;s: diag lines</span><span class="io"><span class="rd">dropped events, ZMQ counters, status / XSET counters</span></span></li>
+    <li><span class="no">1</span><span class="what"><b>Heartbeat()</b>: heartbeat++, log "core1 alive" once</span><span class="io"><span class="rd">g_Shared.core1Started</span><span class="wr">g_Shared.heartbeat (core 1 checks core 0 is alive)</span></span></li>
+    <li><span class="no">2</span><span class="what"><b>PollConsole()</b></span><span class="io"><span class="rd">UART bytes, via ConsoleReader</span><span class="wr">g_Shared.ackRequests++ on "ack"</span></span></li>
+    <li><span class="no">3</span><span class="what"><b>DrainEvents()</b></span><span class="io"><span class="rd">g_Shared.events</span><span class="wr">log lines (TRIP, ack, ZONE, POS ...)</span></span></li>
+    <li><span class="no">4</span><span class="what"><b>EverySecond()</b>: <b>StatusLine()</b> once a second</span><span class="io"><span class="rd">g_Shared.snapshot</span><span class="wr">"STATUS running pos=..."</span></span></li>
+    <li><span class="no">5</span><span class="what">&hellip; and every 10th second <b>LogDiagnostics()</b></span><span class="io"><span class="rd">dropped events, ZMQ counters, status / XSET counters</span></span></li>
+    <li><span class="no">6</span><span class="what"><b>FaultTestHangCore0()</b></span><span class="io">empty unless make FAULT=hang-core0</span></li>
     <li><span class="no">7</span><span class="what"><b>m_Scheduler.MsSleep(5)</b></span><span class="io">hands core 0 to ZmqSubTask, StatusServerTask and the TCP/IP tasks</span></li>
   </ol>
   <div class="back">back to step 1</div>

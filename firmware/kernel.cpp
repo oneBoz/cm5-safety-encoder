@@ -3,6 +3,7 @@
 #include "core/config.h"
 #include "core/monitor.h"
 #include "firmware/boot_id.h"
+#include "firmware/diag_psci_probe.h"
 #include "firmware/shared_state.h"
 #if CFG_ZONE_INHIBIT
 #include "firmware/zone_map.h"
@@ -16,61 +17,6 @@
 
 static const char From[] = "kernel";
 
-static void CleanToPointOfCoherency(uintptr start, uintptr len) {
-    u64 ctr;
-    asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
-    uintptr line = 4u << ((ctr >> 16) & 0xF);   // DminLine, bytes
-    for (uintptr a = start & ~(line - 1); a < start + len; a += line) {
-        asm volatile("dc cvac, %0" : : "r"(a) : "memory");
-    }
-    asm volatile("dsb sy" ::: "memory");
-}
-
-#ifdef SE_DIAG_PSCI
-#include <circle/synchronize.h>
-extern "C" void se_diag_psci_entry(void);
-
-static s64 PsciCall(u64 fn, u64 a1, u64 a2, u64 a3) {
-    register u64 x0 asm("x0") = fn;
-    register u64 x1 asm("x1") = a1;
-    register u64 x2 asm("x2") = a2;
-    register u64 x3 asm("x3") = a3;
-    asm volatile("smc #0"
-                 : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
-                 :
-                 : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
-                   "x16", "x17", "memory");
-    return (s64)x0;
-}
-
-// Starts core 1 on a probe stub that records its entry state, then turns
-// itself off again. Logs what it found.
-static void ProbeCore1(CLogger &log) {
-    static volatile u64 rec[8] __attribute__((aligned(64)));
-    for (unsigned i = 0; i < 8; i++) rec[i] = 0;
-    CleanAndInvalidateDataCacheRange((u64)(uintptr)rec, sizeof rec);
-    s64 ver = PsciCall(0x84000000, 0, 0, 0);
-    log.Write(From, LogNotice, "PSCI diag: version %u.%u", (unsigned)(ver >> 16), (unsigned)(ver & 0xFFFF));
-    s64 aff = PsciCall(0xC4000004, 1 << 8, 0, 0);
-    log.Write(From, LogNotice, "PSCI diag: core 1 AFFINITY_INFO before = %d (0 on, 1 off, 2 pending)", (int)aff);
-    s64 rc = PsciCall(0xC4000003, 1 << 8, (u64)(uintptr)&se_diag_psci_entry, (u64)(uintptr)rec);
-    log.Write(From, LogNotice, "PSCI diag: CPU_ON(core 1, probe) = %d", (int)rc);
-    CTimer::SimpleMsDelay(50);
-    InvalidateDataCacheRange((u64)(uintptr)rec, sizeof rec);
-    log.Write(From, LogNotice,
-              "PSCI diag: magic %llx CurrentEL %llx (EL%u) CPACR_EL1 %llx SCTLR_EL1 %llx SPSel %llx DAIF %llx",
-              (unsigned long long)rec[5], (unsigned long long)rec[0], (unsigned)((rec[0] >> 2) & 3),
-              (unsigned long long)rec[1], (unsigned long long)rec[2], (unsigned long long)rec[3],
-              (unsigned long long)rec[4]);
-    for (unsigned i = 0; i < 20; i++) {
-        aff = PsciCall(0xC4000004, 1 << 8, 0, 0);
-        if (aff == 1) break;
-        CTimer::SimpleMsDelay(5);
-    }
-    log.Write(From, LogNotice, "PSCI diag: core 1 AFFINITY_INFO after probe = %d", (int)aff);
-}
-#endif
-
 CKernel::CKernel()
 #ifdef SE_DIAG_POLLED_SERIAL
     : m_Serial(nullptr, FALSE, 10),        // polled: bring-up diagnostics only
@@ -79,27 +25,50 @@ CKernel::CKernel()
 #endif
       m_Timer(&m_Interrupt),
       m_Logger(m_Options.GetLogLevel(), &m_Timer),
-      m_USBHCI(&m_Interrupt, &m_Timer) {
-    m_line[0] = '\0';
-}
+      m_USBHCI(&m_Interrupt, &m_Timer) {}
 
 void CKernel::PanicHandler() {
     se::RelayForceLow();   // register level, before the system halts
     se::WatchdogArmRaw(se::cfg::WATCHDOG_TIMEOUT_S);  // then restart within 1 s
 }
 
+// Start-up, in this order (refactor-kernel-structure D1):
+//   1. outputs safe and the start-up watchdog, before anything can fail or hang
+//   2. Circle services (interrupts, serial, logger, timer), then the boot log
+//   3. the GPIO objects core 1 will own, then the networks and the tasks
+//   4. core 1 last, once everything it reads exists and is cleaned to DRAM
+// A FALSE return makes main() force the relay low and halt.
 boolean CKernel::Initialize() {
+    ForceOutputsSafe();
+    if (!StartCircleServices()) return FALSE;
+    LogBuildInfo();
+    se::BootIdCollector bootId;   // samples start-up timing between the steps below
+    bootId.AddCounterSample();
+    CreateCore1Hardware();
+    if (!StartNetworks(bootId)) return FALSE;
+    FinishBootId(bootId);
+    CreateTasks();
+    return StartCore1();
+}
+
+void CKernel::ForceOutputsSafe() {
     // The relay latch is forced low first thing, before anything can fail.
     se::GpioPreload();
     // Start-up guard: a hang before core 1 runs restarts the board. Core 1
     // takes the watchdog over with the 1 s timeout once its cycle runs.
     se::WatchdogArmRaw(15);
+}
 
+boolean CKernel::StartCircleServices() {
     if (!m_Interrupt.Initialize() || !m_Serial.Initialize(115200) || !m_Logger.Initialize(&m_Serial) ||
         !m_Timer.Initialize()) {
         return FALSE;
     }
     m_Logger.RegisterPanicHandler(PanicHandler);
+    return TRUE;
+}
+
+void CKernel::LogBuildInfo() {
     m_Logger.Write(From, LogNotice, "safety-encoder %s, built " __DATE__ " " __TIME__, se::cfg::BUILD_ID);
     m_Logger.Write(From, LogNotice,
                    "window [%u, %u] counts, cross tolerance %u urad (runtime bounds [%u, %u]), single NIC: %s",
@@ -121,9 +90,9 @@ boolean CKernel::Initialize() {
                        (int)se::cfg::AZ_LIMIT_MAX_MDEG);
     }
 #endif
-    se::BootIdCollector bootId;
-    bootId.AddCounterSample();
+}
 
+void CKernel::CreateCore1Hardware() {
     // Hardware owned by core 1: relay output-low, SSI clock idle high.
     m_pRelay = new se::GpioRelay();
 #if CFG_ZONE_INHIBIT
@@ -140,7 +109,11 @@ boolean CKernel::Initialize() {
 #else
     m_pSsi = new se::BitBangSsiPort();
 #endif
+}
 
+// Fatal only if the on-board Ethernet or USB cannot be initialised. A missing
+// network stack just leaves its pointer null (a safe, reported state).
+boolean CKernel::StartNetworks(se::BootIdCollector &bootId) {
     // Onboard eth0 first so it becomes net device 0, then USB (adapter = 1).
     if (!CNetDevice::InitializeOnBoardDevice()) {
         m_Logger.Write(From, LogError, "net/USB initialisation failed");
@@ -185,12 +158,19 @@ boolean CKernel::Initialize() {
                        se::cfg::ENC_NET_IP[0], se::cfg::ENC_NET_IP[1], se::cfg::ENC_NET_IP[2],
                        se::cfg::ENC_NET_IP[3]);
     }
+    return TRUE;
+}
+
+void CKernel::FinishBootId(se::BootIdCollector &bootId) {
     bootId.AddCounterSample();   // after the network stacks
     unsigned rngWords = bootId.AddHwRandom(4, 500000);
     m_BootId = bootId.Finish();
     m_Logger.Write(From, LogNotice, "boot id %08X (%u hardware random words, %u samples)", m_BootId,
                    rngWords, bootId.Samples());
+}
 
+// Created suspended; Run() starts them once core 0 is in its loop.
+void CKernel::CreateTasks() {
     CNetSubSystem *pZmqNet = se::cfg::EXT_ON_FRONTEND ? m_pNetFe : m_pNetEnc;
     if (se::cfg::EXT_ON_FRONTEND) {
         m_Logger.Write(From, LogWarning, "BENCH BUILD: external encoder expected on the frontend network");
@@ -202,10 +182,20 @@ boolean CKernel::Initialize() {
                        ip[2], ip[3], se::cfg::SINGLE_NIC ? 0 : 1);
         m_pStatus = new se::StatusServerTask(m_pNetFe, m_BootId);
     }
+}
 
-#ifdef SE_DIAG_PSCI
-    ProbeCore1(m_Logger);
-#endif
+static void CleanToPointOfCoherency(uintptr start, uintptr len) {
+    u64 ctr;
+    asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uintptr line = 4u << ((ctr >> 16) & 0xF);   // DminLine, bytes
+    for (uintptr a = start & ~(line - 1); a < start + len; a += line) {
+        asm volatile("dc cvac, %0" : : "r"(a) : "memory");
+    }
+    asm volatile("dsb sy" ::: "memory");
+}
+
+boolean CKernel::StartCore1() {
+    se::DiagProbeCore1(m_Logger);   // empty unless make DIAG=psci
     // Core 1 starts with its MMU and caches off and reads Circle's shared
     // objects straight from DRAM. Circle's set/way CleanDataCache() misses
     // the BCM2712's L3 (its L3 loop encodes level 1, i.e. L2 again), so dirty
@@ -223,24 +213,19 @@ boolean CKernel::Initialize() {
     return TRUE;
 }
 
+// Serial console: the only command is "ack" (request to clear a latched trip;
+// core 1 decides whether it is accepted).
 void CKernel::PollConsole() {
     char buf[16];
     int n = m_Serial.Read(buf, sizeof buf);
     for (int i = 0; i < n; i++) {
-        char c = buf[i];
-        if (c == '\r' || c == '\n') {
-            m_line[m_lineLen] = '\0';
-            if (m_lineLen > 0) {
-                if (strcmp(m_line, "ack") == 0) {
-                    se::AtomicInc(&se::g_Shared.ackRequests);
-                    m_Logger.Write(From, LogNotice, "console: ack requested");
-                } else {
-                    m_Logger.Write(From, LogNotice, "console: unknown command \"%s\" (only \"ack\")", m_line);
-                }
-            }
-            m_lineLen = 0;
-        } else if (m_lineLen + 1 < sizeof m_line && c >= ' ' && c < 127) {
-            m_line[m_lineLen++] = c;
+        const char *line = m_Console.Feed(buf[i]);
+        if (line == nullptr) continue;
+        if (strcmp(line, "ack") == 0) {
+            se::AtomicInc(&se::g_Shared.ackRequests);
+            m_Logger.Write(From, LogNotice, "console: ack requested");
+        } else {
+            m_Logger.Write(From, LogNotice, "console: unknown command \"%s\" (only \"ack\")", line);
         }
     }
 }
@@ -263,67 +248,88 @@ void CKernel::StatusLine() {
     m_Logger.Write("safety", LogNotice, "%s", buf);
 }
 
+// The core-0 loop: about every 5 ms. Everything here is logging and console
+// input; the safety decisions run on core 1 and reach core 0 only through
+// g_Shared.
 TShutdownMode CKernel::Run() {
-    // Tasks are created suspended and only start once core 0 is in its loop.
-    if (m_pZmq) m_pZmq->Start();
-    if (m_pStatus) m_pStatus->Start();
-
-    bool core1Logged = false;
-    unsigned lastStatus = m_Timer.GetTicks();
-    unsigned seconds = 0;
+    StartTasks();
+    m_LastStatusTicks = m_Timer.GetTicks();
     for (;;) {
-        se::AtomicInc(&se::g_Shared.heartbeat);
-        if (!core1Logged && se::AtomicGet(&se::g_Shared.core1Started)) {
-            m_Logger.Write(From, LogNotice, "core1 alive: safety cycle running, watchdog %us",
-                           se::cfg::WATCHDOG_TIMEOUT_S);
-            core1Logged = true;
-        }
+        Heartbeat();
         PollConsole();
         DrainEvents();
-        if (m_Timer.GetTicks() - lastStatus >= HZ) {
-            lastStatus += HZ;
-            StatusLine();
-            if (++seconds % 10 == 0) {
-                m_Logger.Write(From, LogNotice,
-                               "diag: events dropped %llu, ext mailbox retries-exhausted %u, "
-                               "torn snapshots %u, status answered %u malformed %u limited %u, "
-                               "ext accepted %u rejected %u (size %u format %u range %u) losses %u",
-                               (unsigned long long)se::g_Shared.events.Dropped(),
-                               se::AtomicGet(&se::g_Shared.extMailboxReadFailures),
-                               m_pStatus ? m_pStatus->TornSnapshots() : 0,
-                               m_pStatus ? m_pStatus->Responder().answered : 0,
-                               m_pStatus ? m_pStatus->Responder().malformed : 0,
-                               m_pStatus ? m_pStatus->Responder().rateLimited : 0,
-                               m_pZmq ? m_pZmq->Counters().accepted : 0,
-                               m_pZmq ? m_pZmq->Counters().Rejected() : 0,
-                               m_pZmq ? m_pZmq->Counters().rejectedSize : 0,
-                               m_pZmq ? m_pZmq->Counters().rejectedFormat : 0,
-                               m_pZmq ? m_pZmq->Counters().rejectedRange : 0,
-                               m_pZmq ? m_pZmq->Counters().connectionLosses : 0);
-                if (m_pStatus) {
-                    const se::SetGuard &g = m_pStatus->Guard();
-                    m_Logger.Write(From, LogNotice,
-                                   "diag: boot id %08X, XSET forwarded %u, not applied %u (bad HMAC %u, "
-                                   "malformed %u, rate-limited %u, rejected %u), timeouts %u",
-                                   m_BootId, g.forwarded, g.NotApplied(), g.authFailed, g.malformed,
-                                   g.rateLimited, g.rejected, m_pStatus->SetTimeouts());
-                }
-            }
-        }
-#ifdef SE_FAULT_HANG_CORE0
-        {   // Test build only: core 0 stops (no heartbeat, no scheduling).
-            static unsigned runSinceTicks = 0;
-            se::SnapshotBox b;
-            if (runSinceTicks == 0 && se::g_Shared.snapshot.Read(&b, 16) && !b.s.tripped) {
-                runSinceTicks = m_Timer.GetTicks();
-                m_Logger.Write(From, LogWarning, "FAULT TEST: core 0 hangs in 3 s");
-            }
-            if (runSinceTicks != 0 && m_Timer.GetTicks() - runSinceTicks > 3 * HZ) {
-                for (;;) {}
-            }
-        }
-#endif
-        m_Scheduler.MsSleep(5);
+        EverySecond();
+        FaultTestHangCore0();
+        m_Scheduler.MsSleep(5);   // lets the ZMQ, status and TCP/IP tasks run
     }
     return ShutdownHalt;
 }
+
+// Tasks are created suspended and only start once core 0 is in its loop.
+void CKernel::StartTasks() {
+    if (m_pZmq) m_pZmq->Start();
+    if (m_pStatus) m_pStatus->Start();
+}
+
+// Core 1 watches this counter; if it stops, core 1 trips (net-stale).
+void CKernel::Heartbeat() {
+    se::AtomicInc(&se::g_Shared.heartbeat);
+    if (!m_Core1Logged && se::AtomicGet(&se::g_Shared.core1Started)) {
+        m_Logger.Write(From, LogNotice, "core1 alive: safety cycle running, watchdog %us",
+                       se::cfg::WATCHDOG_TIMEOUT_S);
+        m_Core1Logged = true;
+    }
+}
+
+// Called every pass; does something once per second: the STATUS line, and
+// every 10th second the diag lines.
+void CKernel::EverySecond() {
+    if (m_Timer.GetTicks() - m_LastStatusTicks < HZ) return;
+    m_LastStatusTicks += HZ;
+    StatusLine();
+    if (++m_Seconds % 10 == 0) LogDiagnostics();
+}
+
+void CKernel::LogDiagnostics() {
+    m_Logger.Write(From, LogNotice,
+                   "diag: events dropped %llu, ext mailbox retries-exhausted %u, "
+                   "torn snapshots %u, status answered %u malformed %u limited %u, "
+                   "ext accepted %u rejected %u (size %u format %u range %u) losses %u",
+                   (unsigned long long)se::g_Shared.events.Dropped(),
+                   se::AtomicGet(&se::g_Shared.extMailboxReadFailures),
+                   m_pStatus ? m_pStatus->TornSnapshots() : 0,
+                   m_pStatus ? m_pStatus->Responder().answered : 0,
+                   m_pStatus ? m_pStatus->Responder().malformed : 0,
+                   m_pStatus ? m_pStatus->Responder().rateLimited : 0,
+                   m_pZmq ? m_pZmq->Counters().accepted : 0,
+                   m_pZmq ? m_pZmq->Counters().Rejected() : 0,
+                   m_pZmq ? m_pZmq->Counters().rejectedSize : 0,
+                   m_pZmq ? m_pZmq->Counters().rejectedFormat : 0,
+                   m_pZmq ? m_pZmq->Counters().rejectedRange : 0,
+                   m_pZmq ? m_pZmq->Counters().connectionLosses : 0);
+    if (m_pStatus) {
+        const se::SetGuard &g = m_pStatus->Guard();
+        m_Logger.Write(From, LogNotice,
+                       "diag: boot id %08X, XSET forwarded %u, not applied %u (bad HMAC %u, "
+                       "malformed %u, rate-limited %u, rejected %u), timeouts %u",
+                       m_BootId, g.forwarded, g.NotApplied(), g.authFailed, g.malformed,
+                       g.rateLimited, g.rejected, m_pStatus->SetTimeouts());
+    }
+}
+
+#ifdef SE_FAULT_HANG_CORE0
+// Test build only (make FAULT=hang-core0): 3 s after the first running cycle,
+// core 0 stops (no heartbeat, no scheduling), so core 1 must trip and the
+// watchdog must restart the board.
+void CKernel::FaultTestHangCore0() {
+    static unsigned runSinceTicks = 0;
+    se::SnapshotBox b;
+    if (runSinceTicks == 0 && se::g_Shared.snapshot.Read(&b, 16) && !b.s.tripped) {
+        runSinceTicks = m_Timer.GetTicks();
+        m_Logger.Write(From, LogWarning, "FAULT TEST: core 0 hangs in 3 s");
+    }
+    if (runSinceTicks != 0 && m_Timer.GetTicks() - runSinceTicks > 3 * HZ) {
+        for (;;) {}
+    }
+}
+#endif

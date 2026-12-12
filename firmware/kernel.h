@@ -17,31 +17,16 @@
 #include <circle/types.h>
 #include <circle/usb/usbhcidevice.h>
 
+#include "firmware/console_reader.h"
+#include "firmware/core1_runner.h"
 #include "firmware/hal_circle.h"
 #include "firmware/safety_core.h"
 #include "firmware/status_server.h"
 #include "firmware/zmq_sub.h"
 
-#ifndef ARM_ALLOW_MULTI_CORE
-#error The safety monitor needs Circle built with ARM_ALLOW_MULTI_CORE (see docs/bringup.md).
-#endif
+namespace se { class BootIdCollector; }
 
 enum TShutdownMode { ShutdownNone, ShutdownHalt, ShutdownReboot };
-
-class CSafetyCoreRunner : public CMultiCoreSupport {
-public:
-    CSafetyCoreRunner(CMemorySystem *mem, se::SafetyCore *core)
-        : CMultiCoreSupport(mem), m_core(core) {}
-    void Run(unsigned nCore) override {
-#ifdef SE_DIAG_IDLE_CORE1
-        if (nCore == 1) { for (;;) asm volatile("wfe"); }
-#endif
-        if (nCore == 1) m_core->Run();  // never returns; cores 2, 3 idle
-    }
-
-private:
-    se::SafetyCore *m_core;
-};
 
 class CKernel {
 public:
@@ -51,9 +36,30 @@ public:
 
 private:
     static void PanicHandler();
+
+    // Initialize() steps, in the order they run (see kernel.cpp).
+    void ForceOutputsSafe();
+    boolean StartCircleServices();
+    void LogBuildInfo();
+    void CreateCore1Hardware();
+    boolean StartNetworks(se::BootIdCollector &bootId);
+    void FinishBootId(se::BootIdCollector &bootId);
+    void CreateTasks();
+    boolean StartCore1();
+
+    // Run() loop steps.
+    void StartTasks();
+    void Heartbeat();
     void PollConsole();
     void DrainEvents();
+    void EverySecond();
     void StatusLine();
+    void LogDiagnostics();
+#ifdef SE_FAULT_HANG_CORE0
+    void FaultTestHangCore0();
+#else
+    void FaultTestHangCore0() {}
+#endif
 
     // do not change this order
     CActLED            m_ActLED;
@@ -79,8 +85,12 @@ private:
     CSafetyCoreRunner *m_pRunner = nullptr;
 
     uint32_t m_BootId = 0;
-    char     m_line[32];
-    unsigned m_lineLen = 0;
+    se::ConsoleReader m_Console;
+
+    // Run() loop state.
+    bool     m_Core1Logged = false;
+    unsigned m_LastStatusTicks = 0;
+    unsigned m_Seconds = 0;
 };
 
 #endif
