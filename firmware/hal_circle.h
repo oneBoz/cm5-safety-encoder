@@ -69,7 +69,7 @@ private:
 };
 
 // Inhibit output (zone build): high = pointing allowed, low = inhibit;
-// output-low at start, read back on the same pin.
+// output-low at start, internal pull-down on, read back on the same pin.
 class GpioInhibit : public IRelayOutput {
 public:
     GpioInhibit();

@@ -16,6 +16,9 @@ static constexpr uintptr RIO_IN      = ARM_GPIO0_RIO_BASE + 0x0008;
 
 static_assert(cfg::GPIO_RELAY < 28 && cfg::GPIO_SSI_CLOCK < 28 && cfg::GPIO_SSI_DATA < 28,
               "raw GPIO access assumes bank 0");
+static_assert(!cfg::ZONE_INHIBIT || (cfg::GPIO_INHIBIT < 28 && cfg::GPIO_EL_SSI_DATA < 28 &&
+                                     cfg::GPIO_EL_SSI_CLOCK < 28),
+              "raw GPIO access assumes bank 0 (zone pins)");
 
 void GpioRawSet(unsigned pin) { write32(RIO_OUT_SET, 1u << pin); }
 void GpioRawClear(unsigned pin) { write32(RIO_OUT_CLR, 1u << pin); }
@@ -127,6 +130,10 @@ bool GpioRelay::ReadBack() {
 
 GpioInhibit::GpioInhibit() : m_pin(cfg::GPIO_INHIBIT, GPIOModeOutput) {
     m_pin.Write(LOW);
+    // Circle turns the pad pull off for outputs. Keep the internal pull-down on
+    // as well as the external 10 kOhm one, so the pin reads low (inhibit)
+    // whenever it is not actively driven high (spec "passive safe state").
+    m_pin.SetPullMode(GPIOPullModeDown);
 }
 
 void GpioInhibit::Write(bool allowed) {

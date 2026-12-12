@@ -20,7 +20,7 @@
 
 ## 4. Firmware (hardware layer)
 
-- [ ] 4.1 Elevation SSI read in `firmware/`, shared or separate clock per `CFG_EL_SSI_SHARED_CLOCK` (D2), behind the existing `ISsiPort` interface; inhibit GPIO27 output with readback and pull-down. Verify that `make ZONE=1` builds, and that `make` (ZONE=0) builds and its image boots on the board with today's serial log unchanged, apart from the build time (on-target serial log check)
+- [x] 4.1 Elevation SSI read in `firmware/`, shared or separate clock per `CFG_EL_SSI_SHARED_CLOCK` (D2), behind the existing `ISsiPort` interface; inhibit GPIO27 output with readback and pull-down. Verify that `make ZONE=1` builds, and that `make` (ZONE=0) builds and its image boots on the board with today's serial log unchanged, apart from the build time (on-target serial log check)
 
 ## 5. Operator console
 
