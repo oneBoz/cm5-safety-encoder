@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Firmware architecture: classes, data flow and the two loops</title>
+<style>
+:root{color-scheme:light dark;
+--bg:#eef0f2;--panel:#fff;--ink:#121417;--mute:#5a606a;--line:#cbd0d6;
+--link:#1f6fd1;--code-bg:#f3f4f6;--chip:#e6e9ed;
+--c0:#1f6fd1;--c0-bg:#e8f1fd;   /* core 0 */
+--c1:#b3261e;--c1-bg:#fcebea;   /* core 1 */
+--sh:#7b3fb8;--sh-bg:#f3ecfb;   /* g_Shared */
+--co:#1d7a4a;--co-bg:#e7f5ee;   /* core/ pure logic */
+--ex:#5a606a;--ex-bg:#f1f2f4;   /* outside world */
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+--bg:#131518;--panel:#1c1f23;--ink:#eceef0;--mute:#a3a9b1;--line:#353940;
+--link:#6aaaff;--code-bg:#15171a;--chip:#2a2e34;
+--c0:#6aaaff;--c0-bg:#18263a;--c1:#ff8a80;--c1-bg:#3a1d1c;
+--sh:#c79bf5;--sh-bg:#2b2138;--co:#6fd39f;--co-bg:#1a3026;--ex:#a3a9b1;--ex-bg:#24272c}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:clamp(20px,4vw,40px) max(16px,4vw) 48px}
+article{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(18px,4vw,36px)}
+h1{font-size:clamp(26px,4vw,36px);line-height:1.15;letter-spacing:-.02em;margin:0 0 6px;font-weight:650}
+h2{font-size:21px;margin:36px 0 10px;padding-top:14px;border-top:1px solid var(--line);font-weight:650}
+h3{font-size:17px;margin:22px 0 8px;font-weight:650}
+p{margin:0 0 12px}
+.lead{color:var(--mute)}
+code{font:13px ui-monospace,Menlo,monospace;background:var(--code-bg);border-radius:5px;padding:1px 5px}
+a{color:var(--link)}
+.scroll{overflow-x:auto;margin:10px 0 16px}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+td:first-child{white-space:nowrap}
+
+/* legend */
+.legend{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:13px;margin:12px 0 4px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:14px;height:14px;border-radius:4px;border:2px solid}
+.sw.c0{background:var(--c0-bg);border-color:var(--c0)}
+.sw.c1{background:var(--c1-bg);border-color:var(--c1)}
+.sw.sh{background:var(--sh-bg);border-color:var(--sh)}
+.sw.co{background:var(--co-bg);border-color:var(--co)}
+.sw.ex{background:var(--ex-bg);border-color:var(--ex)}
+
+/* class cards */
+.card{border:2px solid var(--k,var(--line));background:var(--kb,var(--panel));border-radius:10px;overflow:hidden;font-size:13.5px}
+.card.c0{--k:var(--c0);--kb:var(--c0-bg)}
+.card.c1{--k:var(--c1);--kb:var(--c1-bg)}
+.card.sh{--k:var(--sh);--kb:var(--sh-bg)}
+.card.co{--k:var(--co);--kb:var(--co-bg)}
+.card.ex{--k:var(--ex);--kb:var(--ex-bg)}
+.card .hd{padding:7px 10px;border-bottom:2px solid var(--k);display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}
+.card .hd b{font:700 14px ui-monospace,Menlo,monospace}
+.card .hd i{font-style:normal;font-size:11.5px;color:var(--k);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.card .sec{padding:6px 10px;border-bottom:1px dashed var(--k)}
+.card .sec:last-child{border-bottom:0}
+.card .sec div{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.5}
+.card .sec .n{color:var(--mute);font-family:system-ui,sans-serif}
+.card .sec .lbl{font:600 11px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin-bottom:2px}
+
+.cls{display:grid;gap:0}
+.row3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.owns{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;text-align:center;font-size:12px;color:var(--mute);padding:4px 0}
+.owns div::before{content:"";display:block;width:2px;height:14px;background:var(--line);margin:0 auto}
+.owns div::after{content:"\25BC";display:block;font-size:10px;line-height:1;color:var(--line)}
+.under{display:grid;grid-template-columns:2fr 1fr;gap:14px;align-items:start}
+.vlink{font-size:12px;color:var(--mute);text-align:center;padding:4px 0}
+.vlink.r{grid-column:2}
+.notes{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mute);padding:6px 4px}
+@media (max-width:760px){.row3,.owns,.under{grid-template-columns:1fr}.owns div:not(:first-child){display:none}.vlink.r{grid-column:1}}
+
+/* shared table directions */
+.dir{display:inline-flex;align-items:center;gap:4px;font:600 12px ui-monospace,Menlo,monospace;white-space:nowrap}
+.dir .a{padding:1px 6px;border-radius:5px}
+.dir .k0{background:var(--c0-bg);color:var(--c0);border:1px solid var(--c0)}
+.dir .k1{background:var(--c1-bg);color:var(--c1);border:1px solid var(--c1)}
+.shtab td{font-size:13px}
+.shtab td:first-child{font-family:ui-monospace,Menlo,monospace}
+
+/* svg */
+svg{display:block;width:100%;height:auto;font-family:system-ui,-apple-system,sans-serif}
+svg .box{stroke-width:2;rx:9}
+svg .t{fill:var(--ink);font-size:13px}
+svg .tb{fill:var(--ink);font-size:13.5px;font-weight:700;font-family:ui-monospace,Menlo,monospace}
+svg .ts{fill:var(--mute);font-size:11.5px}
+svg .ln{stroke:var(--mute);stroke-width:1.6;fill:none}
+svg .ln.c0{stroke:var(--c0)} svg .ln.c1{stroke:var(--c1)} svg .ln.sh{stroke:var(--sh)}
+svg .b0{fill:var(--c0-bg);stroke:var(--c0)}
+svg .b1{fill:var(--c1-bg);stroke:var(--c1)}
+svg .bs{fill:var(--sh-bg);stroke:var(--sh)}
+svg .bc{fill:var(--co-bg);stroke:var(--co)}
+svg .bx{fill:var(--ex-bg);stroke:var(--ex)}
+svg .ah{fill:var(--mute)}
+
+/* pipeline */
+.pipe{display:grid;grid-template-columns:minmax(150px,1fr) 24px minmax(180px,1.1fr) 24px minmax(200px,1.3fr);gap:8px 0;align-items:center;font-size:13px}
+.pipe .in,.pipe .cmp,.pipe .out{border-radius:8px;padding:6px 9px;border:1.5px solid}
+.pipe .in{background:var(--ex-bg);border-color:var(--ex)}
+.pipe .cmp{background:var(--co-bg);border-color:var(--co);font:600 12.5px ui-monospace,Menlo,monospace}
+.pipe .cmp small{display:block;font:400 11.5px system-ui,sans-serif;color:var(--mute)}
+.pipe .out{background:var(--panel);border-color:var(--line)}
+.pipe .ar{text-align:center;color:var(--mute)}
+.pipe code{font-size:12px}
+.funnel{text-align:center;color:var(--mute);font-size:12px;margin:8px 0}
+.funnel::before{content:"\25BC  all of these combine into Conditions c  (+ ackRequest)  \25BC";letter-spacing:.02em}
+.stage{border:2px solid var(--co);background:var(--co-bg);border-radius:10px;padding:8px 12px;font-size:13.5px;margin:0 auto;max-width:720px}
+.stage b{font-family:ui-monospace,Menlo,monospace}
+.stage + .stage{margin-top:8px}
+.down{text-align:center;color:var(--mute);line-height:1;margin:4px 0}
+.result{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;max-width:720px;margin:8px auto 0}
+.result div{border:1.5px solid var(--c1);background:var(--c1-bg);border-radius:8px;padding:6px 9px;font-size:12.5px}
+.result div b{font-family:ui-monospace,Menlo,monospace;display:block}
+@media (max-width:700px){.pipe{grid-template-columns:1fr}.pipe .ar{transform:rotate(90deg)}}
+
+/* loops */
+.loop{border:2px solid var(--k);background:var(--kb);border-radius:12px;padding:12px 14px 14px;position:relative}
+.loop.c0{--k:var(--c0);--kb:var(--c0-bg)}
+.loop.c1{--k:var(--c1);--kb:var(--c1-bg)}
+.loop .title{font:700 14px ui-monospace,Menlo,monospace;color:var(--k);margin-bottom:4px}
+.loop .pre{font-size:13px;color:var(--mute);margin-bottom:8px}
+.steps{list-style:none;margin:0;padding:0;counter-reset:s}
+.steps li{display:grid;grid-template-columns:34px 1fr minmax(0,1.1fr);gap:10px;align-items:start;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 10px;margin:0 0 6px;font-size:13.5px}
+.steps li .no{font:700 13px ui-monospace,Menlo,monospace;color:var(--k)}
+.steps li .what b{font-family:ui-monospace,Menlo,monospace;font-size:13px}
+.steps li .io{font-size:12.5px;color:var(--mute)}
+.steps li .io .rd,.steps li .io .wr{display:block}
+.steps li .io .rd::before{content:"in \2190 ";font-weight:700;color:var(--ink)}
+.steps li .io .wr::before{content:"out \2192 ";font-weight:700;color:var(--ink)}
+.back{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--k);font-weight:600;margin-top:4px}
+.back::before{content:"\21BA";font-size:20px;line-height:1}
+@media (max-width:700px){.steps li{grid-template-columns:28px 1fr}.steps li .io{grid-column:2}}
+
+/* chain */
+.chain{display:flex;flex-wrap:wrap;align-items:stretch;gap:6px}
+.chain .s{flex:1 1 150px;border:1.5px solid var(--k);background:var(--kb);border-radius:8px;padding:7px 9px;font-size:12.5px;position:relative}
+.chain .s b{display:block;font:700 12.5px ui-monospace,Menlo,monospace;color:var(--k)}
+.chain .s.c0{--k:var(--c0);--kb:var(--c0-bg)} .chain .s.c1{--k:var(--c1);--kb:var(--c1-bg)}
+.chain .s.sh{--k:var(--sh);--kb:var(--sh-bg)} .chain .s.co{--k:var(--co);--kb:var(--co-bg)} .chain .s.ex{--k:var(--ex);--kb:var(--ex-bg)}
+.chain .arr{align-self:center;color:var(--mute);font-size:18px}
+.chain.trip .s{flex-basis:200px}
+
+.safety{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:10px}
+.safety div{border:1px solid var(--line);border-left:4px solid var(--c1);border-radius:8px;padding:8px 10px;font-size:13.5px;background:var(--panel)}
+.safety b{display:block}
+.toc{columns:2;font-size:14px;margin:12px 0 0;padding-left:20px}
+@media (max-width:600px){.toc{columns:1}}
+.src{font-size:12.5px;color:var(--mute)}
+</style>
+</head><body><div class="wrap"><article>
+
+<h1>Firmware architecture</h1>
+<p class="lead">How the safety-encoder firmware is put together: the classes, what each one takes in and gives out, and one full pass through the core-0 loop and the core-1 safety cycle. Sources: <code>firmware/</code> (Circle, hardware) and <code>core/</code> (pure logic, also run by the host tests).</p>
+
+<div class="legend">
+  <span><i class="sw c0"></i>core 0 (Circle, scheduler, network)</span>
+  <span><i class="sw c1"></i>core 1 (1&nbsp;ms safety cycle)</span>
+  <span><i class="sw sh"></i>g_Shared (cross-core data)</span>
+  <span><i class="sw co"></i>core/ pure logic</span>
+  <span><i class="sw ex"></i>outside the board</span>
+</div>
+
+<ol class="toc">
+  <li><a href="#classes">Class diagram</a></li>
+  <li><a href="#world">The world outside the board</a></li>
+  <li><a href="#components">Each component: inputs and outputs</a></li>
+  <li><a href="#monitor">Inside Monitor::Step</a></li>
+  <li><a href="#core0">Core 0 loop</a></li>
+  <li><a href="#core1">Core 1 cycle</a></li>
+  <li><a href="#e2e">One sample, end to end</a></li>
+  <li><a href="#layers">Safety layers</a></li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="classes">1. Class diagram</h2>
+<p><code>main()</code> builds one <code>CKernel</code>, calls <code>Initialize()</code>, then <code>Run()</code>. Everything else hangs off it.</p>
+
+<div class="cls">
+  <div class="card c0">
+    <div class="hd"><b>CKernel</b><i>core 0 &middot; firmware/kernel.h</i></div>
+    <div class="sec">
+      <div class="lbl">Circle services, built in declaration order ("do not change this order")</div>
+      <div>m_ActLED, m_Options, m_DeviceNameService, m_ExceptionHandler</div>
+      <div>m_Interrupt <span class="n">(GIC-400 driver; m_Serial, m_Timer, m_USBHCI keep its address)</span></div>
+      <div>m_Serial <span class="n">(uart10)</span> &middot; m_Timer &middot; m_Logger <span class="n">(writes to m_Serial)</span> &middot; m_USBHCI</div>
+      <div>m_Scheduler <span class="n">(cooperative tasks, core 0 only)</span></div>
+    </div>
+    <div class="sec">
+      <div class="lbl">Created in Initialize()</div>
+      <div>m_pNetEnc : CNetSubSystem <span class="n">(eth0, encoder network)</span> &middot; m_pNetFe : CNetSubSystem <span class="n">(USB NIC, frontend)</span></div>
+      <div>m_pZmq : ZmqSubTask &middot; m_pStatus : StatusServerTask</div>
+      <div>m_pSsi, m_pSsiEl : BitBangSsiPort &middot; m_pRelay : GpioRelay &middot; m_pInhibit : GpioInhibit <span class="n">(handed to SafetyCore)</span></div>
+      <div>m_pSafety : SafetyCore &middot; m_pRunner : CSafetyCoreRunner <span class="n">(CMultiCoreSupport; starts core 1)</span></div>
+    </div>
+    <div class="sec">
+      <div class="lbl">Methods</div>
+      <div>Initialize() &middot; Run() &middot; PollConsole() &middot; DrainEvents() &middot; StatusLine() &middot; PanicHandler()</div>
+    </div>
+  </div>
+
+  <div class="owns"><div>owns (CTask)</div><div>owns (CTask)</div><div>owns, runs on core 1</div></div>
+
+  <div class="row3">
+    <div class="card c0">
+      <div class="hd"><b>ZmqSubTask</b><i>core 0 task</i></div>
+      <div class="sec"><div class="lbl">Base</div><div>CTask, ZmtpSubSession::Sink</div></div>
+      <div class="sec"><div class="lbl">Fields</div>
+        <div>m_socket <span class="n">(TCP)</span></div>
+        <div>m_session : ZmtpSubSession</div>
+        <div>m_counters : ExtCounters</div>
+        <div>m_out : ExtInput</div></div>
+      <div class="sec"><div class="lbl">Methods</div>
+        <div>Run() &middot; TryConnect() &middot; Disconnect()</div>
+        <div>OnMessage() &middot; Send() &middot; Publish()</div></div>
+    </div>
+    <div class="card c0">
+      <div class="hd"><b>StatusServerTask</b><i>core 0 task</i></div>
+      <div class="sec"><div class="lbl">Base</div><div>CTask</div></div>
+      <div class="sec"><div class="lbl">Fields</div>
+        <div>m_responder : StatusResponder</div>
+        <div>m_guard : SetGuard <span class="n">(HMAC, rate limit)</span></div>
+        <div>m_requester : TolRequester</div>
+        <div>m_torn, m_setTimeouts</div></div>
+      <div class="sec"><div class="lbl">Methods</div><div>Run() &middot; HandleSet()</div></div>
+    </div>
+    <div class="card c1">
+      <div class="hd"><b>SafetyCore</b><i>core 1</i></div>
+      <div class="sec"><div class="lbl">Fields</div>
+        <div>m_ssi, m_ssiEl : ISsiPort</div>
+        <div>m_relay, m_inhibit : IRelayOutput</div>
+        <div>m_clock : CircleClock</div>
+        <div>m_watchdog : CircleWatchdog</div>
+        <div>m_monitor : Monitor</div></div>
+      <div class="sec"><div class="lbl">Methods</div><div>Run() <span class="n">(1 ms loop, never returns)</span></div></div>
+    </div>
+  </div>
+
+  <div class="under" style="margin-top:6px">
+    <div class="notes">
+      <div>Both tasks talk to core 1 only through <code>g_Shared</code> (below). Neither ever touches a GPIO pin.</div>
+      <div><code>CSafetyCoreRunner::Run(nCore)</code>: core 1 calls <code>SafetyCore::Run()</code>; cores 2 and 3 return and stay idle.</div>
+    </div>
+    <div>
+      <div class="vlink">&#9660; contains</div>
+      <div class="card co">
+        <div class="hd"><b>Monitor</b><i>core/monitor.h &middot; pure</i></div>
+        <div class="sec"><div class="lbl">Fields</div>
+          <div>m_enc, m_encEl : EncoderMonitor</div>
+          <div>m_ext : ExtChannel</div>
+          <div>m_cross, m_crossEl : CrossCheck</div>
+          <div>m_limit : LimitMonitor <span class="n">(trip latch)</span></div>
+          <div>m_sup : Supervisor</div>
+          <div>m_zone : ZoneInhibit <span class="n">(zone build)</span></div></div>
+        <div class="sec"><div class="lbl">Methods</div>
+          <div>Step() &middot; CheckOutput(s)() &middot; SetTolerance()</div></div>
+      </div>
+    </div>
+  </div>
+
+  <h3>g_Shared : SharedState <span class="src">(firmware/shared_state.h; lock-free, one writer per field)</span></h3>
+  <div class="card sh">
+    <div class="scroll" style="margin:0">
+    <table class="shtab">
+      <tr><th>Field</th><th>Type</th><th>Writer &rarr; reader</th><th>Carries</th></tr>
+      <tr><td>ext</td><td>SeqlockMailbox&lt;ExtInput&gt;</td><td><span class="dir"><span class="a k0">ZmqSubTask</span>&rarr;<span class="a k1">core 1</span></span></td><td>connected, last yaw/pitch, receive time, counters</td></tr>
+      <tr><td>snapshot</td><td>SeqlockMailbox&lt;SnapshotBox&gt;</td><td><span class="dir"><span class="a k1">core 1</span>&rarr;<span class="a k0">core 0</span></span></td><td>status of the last completed cycle</td></tr>
+      <tr><td>events</td><td>EventRing&lt;MonitorEvent,128&gt;</td><td><span class="dir"><span class="a k1">core 1</span>&rarr;<span class="a k0">core 0</span></span></td><td>trip, ack, ZONE, POS ... for the log</td></tr>
+      <tr><td>tolRequest</td><td>SeqlockMailbox&lt;TolRequestBox&gt;</td><td><span class="dir"><span class="a k0">StatusServer</span>&rarr;<span class="a k1">core 1</span></span></td><td>{seq, tolerance urad}</td></tr>
+      <tr><td>tolResult</td><td>SeqlockMailbox&lt;TolResultBox&gt;</td><td><span class="dir"><span class="a k1">core 1</span>&rarr;<span class="a k0">StatusServer</span></span></td><td>{seq, TolChange}</td></tr>
+      <tr><td>ackRequests</td><td>u32 atomic</td><td><span class="dir"><span class="a k0">console</span>&rarr;<span class="a k1">core 1</span></span></td><td>incremented per "ack"</td></tr>
+      <tr><td>heartbeat</td><td>u32 atomic</td><td><span class="dir"><span class="a k0">core 0 loop</span>&rarr;<span class="a k1">core 1</span></span></td><td>proves core 0 is alive</td></tr>
+      <tr><td>core1Started, extMailboxReadFailures</td><td>u32 atomic</td><td><span class="dir"><span class="a k1">core 1</span>&rarr;<span class="a k0">core 0</span></span></td><td>start flag, diag counter</td></tr>
+    </table>
+    </div>
+  </div>
+  <p class="src" style="margin-top:8px"><b>Layering:</b> <code>hal_circle.h</code> implements the <code>ISsiPort</code> / <code>IRelayOutput</code> / <code>IClock</code> / <code>IWatchdog</code> interfaces from <code>core/hal.h</code>, so <code>Monitor</code> never sees Circle.</p>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="world">2. The world outside the board</h2>
+<svg viewBox="0 0 960 470" role="img" aria-label="External connections">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker>
+  </defs>
+  <!-- external row -->
+  <rect class="box bx" x="20"  y="14" width="250" height="62" rx="9"/>
+  <text class="tb" x="145" y="38" text-anchor="middle">ZMQ PUB host</text>
+  <text class="ts" x="145" y="58" text-anchor="middle">encoder network (eth0) &middot; {yaw, pitch}</text>
+  <rect class="box bx" x="355" y="14" width="250" height="62" rx="9"/>
+  <text class="tb" x="480" y="38" text-anchor="middle">Operator / frontend</text>
+  <text class="ts" x="480" y="58" text-anchor="middle">frontend network (USB NIC) &middot; UDP :5002</text>
+  <rect class="box bx" x="690" y="14" width="250" height="62" rx="9"/>
+  <text class="tb" x="815" y="38" text-anchor="middle">Serial terminal</text>
+  <text class="ts" x="815" y="58" text-anchor="middle">uart10 &middot; 115200</text>
+
+  <!-- core 0 row -->
+  <rect class="box b0" x="20"  y="140" width="250" height="56" rx="9"/>
+  <text class="tb" x="145" y="173" text-anchor="middle">ZmqSubTask</text>
+  <rect class="box b0" x="355" y="140" width="250" height="56" rx="9"/>
+  <text class="tb" x="480" y="173" text-anchor="middle">StatusServerTask</text>
+  <rect class="box b0" x="690" y="140" width="250" height="56" rx="9"/>
+  <text class="tb" x="815" y="173" text-anchor="middle">CKernel::Run loop</text>
+
+  <path class="ln" d="M145,76 V138" marker-end="url(#ah)"/>
+  <text class="ts" x="153" y="112">TCP / ZMTP</text>
+  <path class="ln" d="M465,76 V138" marker-end="url(#ah)"/>
+  <path class="ln" d="M495,140 V78" marker-end="url(#ah)"/>
+  <text class="ts" x="400" y="104">XREQ</text><text class="ts" x="400" y="118">XSET</text>
+  <text class="ts" x="503" y="104">XRSP</text><text class="ts" x="503" y="118">XSAK</text>
+  <path class="ln" d="M800,76 V138" marker-end="url(#ah)"/>
+  <path class="ln" d="M830,140 V78" marker-end="url(#ah)"/>
+  <text class="ts" x="760" y="112">"ack"</text>
+  <text class="ts" x="838" y="112">log lines</text>
+
+  <!-- g_Shared -->
+  <rect class="box bs" x="20" y="250" width="920" height="54" rx="9"/>
+  <text class="tb" x="480" y="273" text-anchor="middle">g_Shared</text>
+  <text class="ts" x="480" y="292" text-anchor="middle">ext &middot; snapshot &middot; events &middot; tolRequest / tolResult &middot; ackRequests &middot; heartbeat</text>
+  <path class="ln c0" d="M145,196 V248" marker-end="url(#ah)"/>
+  <text class="ts" x="153" y="228">ext</text>
+  <path class="ln c0" d="M465,196 V248" marker-end="url(#ah)"/>
+  <path class="ln c1" d="M495,250 V198" marker-end="url(#ah)"/>
+  <text class="ts" x="372" y="228">tolRequest</text>
+  <text class="ts" x="503" y="228">snapshot, tolResult</text>
+  <path class="ln c0" d="M800,196 V248" marker-end="url(#ah)"/>
+  <path class="ln c1" d="M830,250 V198" marker-end="url(#ah)"/>
+  <text class="ts" x="694" y="228">ack, heartbeat</text>
+  <text class="ts" x="838" y="228">events, snapshot</text>
+
+  <!-- core 1 -->
+  <rect class="box b1" x="300" y="350" width="360" height="56" rx="9"/>
+  <text class="tb" x="480" y="376" text-anchor="middle">SafetyCore (core 1)</text>
+  <text class="ts" x="480" y="395" text-anchor="middle">Monitor.Step every 1 ms</text>
+  <path class="ln c0" d="M465,304 V348" marker-end="url(#ah)"/>
+  <path class="ln c1" d="M495,350 V306" marker-end="url(#ah)"/>
+
+  <!-- hardware -->
+  <rect class="box bx" x="20" y="350" width="230" height="56" rx="9"/>
+  <text class="tb" x="135" y="374" text-anchor="middle">SSI encoders</text>
+  <text class="ts" x="135" y="394" text-anchor="middle">azimuth (+ elevation)</text>
+  <path class="ln" d="M250,378 H298" marker-end="url(#ah)"/>
+  <text class="ts" x="252" y="370">frames</text>
+
+  <rect class="box bx" x="710" y="336" width="230" height="40" rx="9"/>
+  <text class="t" x="825" y="361" text-anchor="middle">relay GPIO17 (+ readback)</text>
+  <rect class="box bx" x="710" y="384" width="230" height="40" rx="9"/>
+  <text class="t" x="825" y="409" text-anchor="middle">inhibit GPIO (zone build)</text>
+  <rect class="box bx" x="710" y="432" width="230" height="34" rx="9"/>
+  <text class="t" x="825" y="454" text-anchor="middle">BCM watchdog</text>
+  <path class="ln" d="M660,365 H708" marker-end="url(#ah)"/>
+  <path class="ln" d="M660,392 C685,392 685,404 708,404" marker-end="url(#ah)"/>
+  <path class="ln" d="M600,406 C600,449 650,449 708,449" marker-end="url(#ah)"/>
+  <text class="ts" x="612" y="440">kick</text>
+</svg>
+
+<!-- ============================================================ -->
+<h2 id="components">3. Each component: inputs and outputs</h2>
+
+<h3>CKernel (core 0 main task)</h3>
+<div class="scroll"><table>
+<tr><th>Method</th><th>Inputs</th><th>Outputs / effect</th></tr>
+<tr><td><code>Initialize()</code></td><td>config constants (<code>core/config.h</code>)</td><td>1. Forces the relay latch low and arms a 15&nbsp;s start-up watchdog. 2. Brings up the interrupt controller, serial, logger and timer. 3. Creates the GPIO objects for core 1. 4. Starts USB and both network stacks. 5. Computes the boot id (hash of timing jitter and hardware random words). 6. Creates the two tasks. 7. Cleans the caches out to DRAM so core 1 sees the objects. 8. Starts core 1 last. Returns FALSE if anything fatal fails; <code>main()</code> then forces the relay low and halts.</td></tr>
+<tr><td><code>Run()</code></td><td>&mdash;</td><td>Starts the tasks, then loops forever (<a href="#core0">section 5</a>)</td></tr>
+<tr><td><code>PollConsole()</code></td><td>bytes from the UART</td><td>Builds a line; <code>"ack"</code> increments <code>g_Shared.ackRequests</code>; anything else logs "unknown command"</td></tr>
+<tr><td><code>DrainEvents()</code></td><td><code>g_Shared.events</code></td><td>One log line per <code>MonitorEvent</code> (trips logged as warnings)</td></tr>
+<tr><td><code>StatusLine()</code></td><td><code>g_Shared.snapshot</code></td><td>One <code>STATUS ...</code> log line per second</td></tr>
+<tr><td><code>PanicHandler()</code></td><td>any Circle panic</td><td>Forces the relay low at register level, arms the watchdog, so the board restarts within 1&nbsp;s</td></tr>
+</table></div>
+
+<h3>ZmqSubTask (core 0 task)</h3>
+<div class="scroll"><table>
+<tr><th>Method</th><th>Inputs</th><th>Outputs</th></tr>
+<tr><td><code>Run()</code></td><td>TCP bytes from <code>cfg::EXT_HOST:EXT_PORT</code></td><td>Loop. Not connected: <code>TryConnect()</code>, retried every <code>EXT_RECONNECT_MS</code>. Connected: non-blocking <code>Receive</code>, then <code>m_session.Feed()</code>. Disconnects on close, protocol error or a 3&nbsp;s handshake timeout.</td></tr>
+<tr><td><code>TryConnect()</code></td><td>&mdash;</td><td>Opens the TCP socket and sends the ZMTP greeting via <code>m_session.Start()</code></td></tr>
+<tr><td><code>Send()</code></td><td>bytes from the ZMTP codec</td><td>Writes them to the socket (Sink callback)</td></tr>
+<tr><td><code>OnMessage()</code></td><td>one ZMTP message body</td><td><code>ParseExtMessage</code>, then either an accepted <code>{yaw, pitch, rxTime}</code> or a reject counter, then <code>Publish()</code> (Sink callback)</td></tr>
+<tr><td><code>Disconnect(why)</code></td><td>reason</td><td>Closes the socket, <code>hasSample = false</code>, counts connection losses, <code>Publish()</code></td></tr>
+<tr><td><code>Publish()</code></td><td><code>m_out</code> and the counters</td><td>Writes <code>ExtInput</code> to <code>g_Shared.ext</code></td></tr>
+</table></div>
+<p class="src">It never decides whether the channel is valid. It only reports connected / last sample / when it arrived. Core 1 judges staleness.</p>
+
+<h3>StatusServerTask (core 0 task)</h3>
+<div class="scroll"><table>
+<tr><th>Method</th><th>Inputs</th><th>Outputs</th></tr>
+<tr><td><code>Run()</code></td><td>UDP datagram on :5002 (blocks this task only)</td><td>Reads the latest snapshot (counts torn reads). <code>XSET</code> goes to <code>HandleSet</code>; anything else goes to <code>StatusResponder::Handle</code>, which sends an <code>XRSP</code> (rate-limited)</td></tr>
+<tr><td><code>HandleSet()</code></td><td>XSET packet and the current snapshot</td><td><code>SetGuard::Check</code> (HMAC, boot id, counter, rate limit). Ignore: no reply, log only. Forward: <code>TolRequester::Post</code> to <code>g_Shared.tolRequest</code>, then poll <code>tolResult</code> for up to 5&nbsp;ms. Either way it sends an <code>XSAK</code> and logs a <code>TOL ...</code> line.</td></tr>
+</table></div>
+<p class="src">Accessors (<code>Responder()</code>, <code>Guard()</code>, <code>TornSnapshots()</code>, <code>SetTimeouts()</code>) only feed the <code>diag:</code> lines printed every 10&nbsp;s.</p>
+
+<h3>SafetyCore and CSafetyCoreRunner (core 1)</h3>
+<div class="scroll"><table>
+<tr><th>Method</th><th>Inputs</th><th>Outputs</th></tr>
+<tr><td><code>CSafetyCoreRunner::Run(nCore)</code></td><td>core number</td><td>Core 1 calls <code>SafetyCore::Run()</code> and never returns; cores 2 and 3 return and stay idle</td></tr>
+<tr><td><code>SafetyCore::Run()</code></td><td>SSI pins; <code>g_Shared</code> ext, ackRequests, heartbeat, tolRequest</td><td>Relay and inhibit pins, watchdog kicks; <code>g_Shared</code> snapshot, events, tolResult (<a href="#core1">section 6</a>)</td></tr>
+</table></div>
+
+<h3>Monitor (core/, pure function per cycle)</h3>
+<div class="scroll"><table>
+<tr><th>Method</th><th>Inputs</th><th>Outputs</th></tr>
+<tr><td><code>Step(MonitorInputs)</code></td><td><code>nowUs</code>, <code>ssi</code> / <code>ssiEl</code> raw frames, <code>ext</code>, <code>ackRequest</code>, <code>heartbeat</code></td><td><code>MonitorOutputs{relay, inhibitHigh, healthy, snapshot, events[&le;12]}</code></td></tr>
+<tr><td><code>CheckOutput(s)(readback, &amp;out)</code></td><td>pin readbacks</td><td>On a mismatch: trips (<code>OutputMismatch</code>), clears <code>relay</code> and <code>inhibitHigh</code>, adds an event</td></tr>
+<tr><td><code>SetTolerance(urad)</code></td><td>requested value</td><td><code>TolChange{result, old, active, generation}</code>. Tightening always applies; loosening only while tripped; out of bounds is rejected; never clears a trip.</td></tr>
+</table></div>
+
+<h3>g_Shared building blocks (<code>firmware/shared.h</code>, <code>tol_exchange.h</code>)</h3>
+<div class="scroll"><table>
+<tr><th>Type</th><th>Behaviour</th></tr>
+<tr><td><code>SeqlockMailbox&lt;T&gt;</code></td><td>One writer, many readers. <code>Write</code> never waits. <code>Read(out, tries)</code> returns false after <code>tries</code> reads that each overlapped a write; the reader keeps its old copy. So core 1 never blocks on core 0.</td></tr>
+<tr><td><code>EventRing&lt;T,N&gt;</code></td><td>Core 1 pushes and never waits, overwriting the oldest entry when full. Core 0 pops and counts what it lost in <code>Dropped()</code>.</td></tr>
+<tr><td><code>TolRequester</code> / <code>TolApplier</code></td><td>Request and reply matched by sequence number over two mailboxes. Each new <code>seq</code> is applied exactly once.</td></tr>
+</table></div>
+
+<!-- ============================================================ -->
+<h2 id="monitor">4. Inside Monitor::Step</h2>
+<p>Each row is one sub-component: what it reads, what it is, what it hands on. They run top to bottom in this order every cycle.</p>
+
+<div class="pipe">
+  <div class="in"><code>in.heartbeat</code>, <code>nowUs</code></div><div class="ar">&rarr;</div>
+  <div class="cmp">Supervisor.CycleStart<small>core 0 alive? cycle on time?</small></div><div class="ar">&rarr;</div>
+  <div class="out">overrun, netStale</div>
+
+  <div class="in"><code>in.ssi</code></div><div class="ar">&rarr;</div>
+  <div class="cmp">EncoderMonitor.Update<small>frame checks, 3 bad = fault</small></div><div class="ar">&rarr;</div>
+  <div class="out">trusted, position, newFault</div>
+
+  <div class="in"><code>in.ext</code>, <code>nowUs</code></div><div class="ar">&rarr;</div>
+  <div class="cmp">ExtChannel.Update<small>connection + timeout</small></div><div class="ar">&rarr;</div>
+  <div class="out">valid, reason, thetaExt</div>
+
+  <div class="in">encoder + external</div><div class="ar">&rarr;</div>
+  <div class="cmp">CrossCheck.Update<small>|ssi &minus; ext| &gt; tolerance for too long</small></div><div class="ar">&rarr;</div>
+  <div class="out">discrepancy</div>
+
+  <div class="in"><code>in.ssiEl</code> (zone build)</div><div class="ar">&rarr;</div>
+  <div class="cmp">EncoderMonitor(el) + CrossCheck(el)<small>plus az / el in millidegrees</small></div><div class="ar">&rarr;</div>
+  <div class="out">el trusted, el discrepancy, azMdeg, elMdeg</div>
+</div>
+
+<div class="funnel"></div>
+
+<div class="stage"><b>LimitMonitor.Update(c, ackRequest)</b> &mdash; the trip latch. Gives tripped / newTrip / reason, and ack accepted, rejected or ignored.</div>
+<div class="down">&#9660;</div>
+<div class="stage"><b>ZoneInhibit.Step</b> (zone build) &mdash; map, running?, positions known? &rarr; inhibitHigh, zone entered / cleared.</div>
+<div class="down">&#9660;</div>
+<div class="result">
+  <div><b>relay</b>= !tripped</div>
+  <div><b>healthy</b>= !overrun &amp;&amp; !netStale &amp;&amp; !outputMismatch</div>
+  <div><b>snapshot</b>FillSnapshot()</div>
+  <div><b>events</b>PowerUp, Trip, AlsoFault, Ack*, ExtChange, Pos*, Zone*</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="core0">5. Core 0 loop: CKernel::Run(), about every 5 ms</h2>
+<div class="loop c0">
+  <div class="title">CKernel::Run()</div>
+  <div class="pre">Before the loop: <code>m_pZmq-&gt;Start()</code>, <code>m_pStatus-&gt;Start()</code> (tasks are created suspended).</div>
+  <ol class="steps">
+    <li><span class="no">1</span><span class="what"><b>heartbeat++</b></span><span class="io"><span class="wr">g_Shared.heartbeat (core 1 checks core 0 is alive)</span></span></li>
+    <li><span class="no">2</span><span class="what">Log "core1 alive" once</span><span class="io"><span class="rd">g_Shared.core1Started</span></span></li>
+    <li><span class="no">3</span><span class="what"><b>PollConsole()</b></span><span class="io"><span class="rd">UART bytes</span><span class="wr">g_Shared.ackRequests++ on "ack"</span></span></li>
+    <li><span class="no">4</span><span class="what"><b>DrainEvents()</b></span><span class="io"><span class="rd">g_Shared.events</span><span class="wr">log lines (TRIP, ack, ZONE, POS ...)</span></span></li>
+    <li><span class="no">5</span><span class="what">Every 1&nbsp;s: <b>StatusLine()</b></span><span class="io"><span class="rd">g_Shared.snapshot</span><span class="wr">"STATUS running pos=..."</span></span></li>
+    <li><span class="no">6</span><span class="what">Every 10&nbsp;s: diag lines</span><span class="io"><span class="rd">dropped events, ZMQ counters, status / XSET counters</span></span></li>
+    <li><span class="no">7</span><span class="what"><b>m_Scheduler.MsSleep(5)</b></span><span class="io">hands core 0 to ZmqSubTask, StatusServerTask and the TCP/IP tasks</span></li>
+  </ol>
+  <div class="back">back to step 1</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="core1">6. Core 1 cycle: SafetyCore::Run(), every 1 ms</h2>
+<div class="loop c1">
+  <div class="title">SafetyCore::Run()</div>
+  <div class="pre">Before the loop: relay low, inhibit low, watchdog started (1&nbsp;s), <code>core1Started = 1</code>. No interrupts, no networking, no logging on this core.</div>
+  <ol class="steps">
+    <li><span class="no">1</span><span class="what">Busy-wait for the next 1&nbsp;ms tick</span><span class="io"><span class="rd">CircleClock</span></span></li>
+    <li><span class="no">2</span><span class="what">Read the SSI frame(s)</span><span class="io"><span class="rd">encoder pins (bit-banged, 25 clocks, 200&nbsp;kHz)</span><span class="wr">in.ssi / in.ssiEl</span></span></li>
+    <li><span class="no">3</span><span class="what">Read the shared inputs</span><span class="io"><span class="rd">g_Shared.ext (on failure keep the old copy; it ages and times out), ackRequests, heartbeat</span><span class="wr">in.ext, in.ackRequest, in.heartbeat</span></span></li>
+    <li><span class="no">3b</span><span class="what"><b>TolApplier.Step</b></span><span class="io"><span class="rd">g_Shared.tolRequest</span><span class="wr">Monitor.SetTolerance &rarr; g_Shared.tolResult</span></span></li>
+    <li><span class="no">4</span><span class="what"><b>out = Monitor.Step(in)</b> (decide)</span><span class="io"><span class="wr">relay, inhibitHigh, healthy, snapshot, events</span></span></li>
+    <li><span class="no">5</span><span class="what">Drive, read back, drive again</span><span class="io"><span class="wr">relay / inhibit pins</span><span class="rd">ReadBack() &rarr; Monitor.CheckOutput(s): a pin that disagrees trips, then both are driven low</span></span></li>
+    <li><span class="no">6</span><span class="what">Publish</span><span class="io"><span class="wr">worstCycleUs; g_Shared.snapshot.Write; events.Push for each event</span></span></li>
+    <li><span class="no">7</span><span class="what">If <b>out.healthy</b>: watchdog.Kick()</span><span class="io">otherwise no kick, and the board resets within 1&nbsp;s</span></li>
+  </ol>
+  <div class="back">back to step 1</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="e2e">7. One external sample, end to end</h2>
+<div class="chain">
+  <div class="s ex"><b>ZMQ host</b>publishes {yaw, pitch}</div><span class="arr">&rarr;</span>
+  <div class="s c0"><b>ZmqSubTask.OnMessage</b>parse, accept</div><span class="arr">&rarr;</span>
+  <div class="s sh"><b>g_Shared.ext</b>seqlock write</div><span class="arr">&rarr;</span>
+  <div class="s c1"><b>SafetyCore</b>reads it within 1&nbsp;ms</div><span class="arr">&rarr;</span>
+  <div class="s co"><b>ExtChannel &rarr; CrossCheck</b>valid, compared with SSI</div><span class="arr">&rarr;</span>
+  <div class="s co"><b>LimitMonitor</b>still running?</div><span class="arr">&rarr;</span>
+  <div class="s c1"><b>relay pin</b>stays high</div><span class="arr">&rarr;</span>
+  <div class="s c0"><b>snapshot readers</b>XRSP / STATUS line</div>
+</div>
+<h3>If they disagree</h3>
+<div class="chain trip">
+  <div class="s co"><b>CrossCheck</b>discrepancy</div><span class="arr">&rarr;</span>
+  <div class="s co"><b>LimitMonitor</b>latches a trip</div><span class="arr">&rarr;</span>
+  <div class="s c1"><b>relay low</b>same cycle; TRIP event pushed</div><span class="arr">&rarr;</span>
+  <div class="s c0"><b>DrainEvents</b>logs "TRIP ..."</div><span class="arr">&rarr;</span>
+  <div class="s ex"><b>operator types "ack"</b>cleared only if no condition is still present</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="layers">8. Safety layers</h2>
+<div class="safety">
+  <div><b>Relay high only while running</b>Core 1 must be cycling and LimitMonitor must not be tripped.</div>
+  <div><b>Core 0 stalls</b>Heartbeat stops &rarr; netStale &rarr; trip, and the watchdog stops being kicked.</div>
+  <div><b>Core 1 stalls</b>No watchdog kick &rarr; the board resets within 1&nbsp;s.</div>
+  <div><b>Panic or failed Initialize()</b>Relay driven low at register level; watchdog armed.</div>
+</div>
+
+</article></div></body></html>
