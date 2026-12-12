@@ -180,19 +180,31 @@ scripts/gen_tol_key.sh --force    # new key: rebuild + redeploy, old tools stop 
 ## 5. Operation
 
 ### Boot
-The serial console (uart10, 115200 8N1) shows, in order:
+The serial console (uart10, 115200 8N1) shows the `kernel:` lines below in
+this order. Circle's own lines (`macb:`, `usbdev3:`, `xhciroot:`, `mcore:`)
+come in between, the order of the `mcore:` lines varies, and the `zmq:` lines
+appear once the external encoder answers:
 
 ```
 kernel: safety-encoder SE-0.1.0, built ...
+kernel: window [10000, 200000] counts, cross tolerance 100000 urad (runtime bounds [10000, 500000]), single NIC: no
 kernel: 2 net device(s) registered
-kernel:   net device 0: MAC 2c:cf:67:df:7f:72
-kernel:   net device 1: MAC 00:e0:4c:68:02:95
+kernel:   net device 0: MAC 2C:CF:67:DF:7F:72
+kernel:   net device 1: MAC 00:E0:4C:68:02:95
+kernel: encoder network: 192.168.3.49 on net device 0
+kernel: boot id 1F2D815D (4 hardware random words, 9 samples)
+kernel: frontend network: 192.168.2.49 on net device 1
 kernel: core1 alive: safety cycle running, watchdog 1s
-safety: [    0.00xxxx] TRIP power-up pos=untrusted
+safety: [    0.000000] TRIP power-up pos=untrusted
+status: status interface on UDP port 5002 (XREQ v1/v2, XSET)
 zmq: TCP connected to 192.168.3.10:5556, ZMTP handshake
 zmq: subscribed (ZMTP SUB, all topics)
-safety: [    1.000000] STATUS tripped: power-up pos=150000 yaw=+... pitch=+... ssi_bad=0 ext_rej=0 cyc_max=..us gap_max=..us
+safety: [    1.000000] STATUS tripped: power-up pos=150000 yaw=+... pitch=+... ssi_bad=0 ext_rej=0 cyc_max=..us gap_max=..us tol=0.100000
 ```
+
+A zone build (`make ZONE=1`) adds `kernel: ZONE map ...` and
+`kernel: zone inhibit: ...` after the window line. The boot id changes at
+every start.
 
 A status line is printed every second; a `diag:` line every 10 s (dropped
 events, torn snapshots, status requests, external message counters).
@@ -233,12 +245,25 @@ backwards through 0 wraps to 16777215, which counts as above.
 
 - External encoder → CM5: ZeroMQ PUB/SUB (ZMTP 3.0, NULL), one JSON object
   per message, last frame = body, ≤ 256 bytes: `{"pitch": <rad>, "yaw": <rad>}`.
-  Spec: `openspec/.../specs/external-encoder-input/spec.md`.
+  Spec: `openspec/changes/add-ssi-position-limit-monitor/specs/external-encoder-input/spec.md`.
 - Frontend ↔ CM5: UDP 5002, 12-byte `XREQ` → 76-byte `XRSP` with SHA-256 over
-  bytes 0–43. Spec: `openspec/.../specs/frontend-status-interface/spec.md`.
-  `XREQ` version 2 → 96-byte `XRSP` v2: adds the active tolerance, its
-  generation, the boot id, the cross-check distance and the not-applied count
-  (SHA-256 over bytes 0–63).
+  bytes 0–43. Spec:
+  `openspec/changes/add-ssi-position-limit-monitor/specs/frontend-status-interface/spec.md`.
+  Later versions extend it; each repeats the previous one's bytes with its
+  own version number, and the current firmware answers all four:
+  - `XREQ` version 2 → 96-byte `XRSP` v2: adds the active tolerance, its
+    generation, the boot id, the cross-check distance and the not-applied
+    count (SHA-256 over bytes 0–63). Spec:
+    `openspec/changes/add-runtime-cross-tolerance/specs/frontend-status-interface/spec.md`.
+  - version 3 → 112-byte `XRSP` v3: adds the travel window limits and the
+    runtime tolerance bounds from the firmware (SHA-256 over bytes 0–79).
+    Spec: `openspec/changes/add-operator-console/specs/frontend-status-interface/spec.md`.
+  - version 4 → 156-byte `XRSP` v4: adds the zone block (flags, cause, cell,
+    az/el in mdeg, the elevation raw position, the map hash, the azimuth
+    window; SHA-256 over bytes 0–123). A single-axis build answers it with
+    the zone block zero except the window. Layout: `core/status_codec.h`;
+    spec: `openspec/changes/add-az-el-zone-inhibit/specs/zone-inhibit/spec.md`
+    ("Zone status fields").
 - Tolerance set: 56-byte `XSET` (boot id, counter, value in µrad,
   HMAC-SHA256 over bytes 0–23) → 60-byte `XSAK` (result, active value,
   generation, HMAC over bytes 0–27). Requests with a bad HMAC or format get
@@ -542,7 +567,7 @@ point of coherency by address (`DC CVAC`) just before starting core 1
 |---|---|
 | `make -C firmware DIAG=poll` | synchronous serial output: nothing is lost if the system halts |
 | `make -C firmware DIAG=nowd` | watchdog never started |
-| `make -C firmware DIAG=psci` | logs core 1's PSCI entry state before Circle starts it |
+| `make -C firmware DIAG=psci` | logs core 1's PSCI entry state before Circle starts it. **Core 1 never starts afterwards** (`mcore: CPU core 1 did not start`, `kernel: cannot start core 1`), so the image always ends in the fail-safe reset back to U-Boot. Use it only to read the `PSCI diag:` lines, and don't combine it with other flags in a verification boot (seen with every source, 2026-11-25 and 2026-12-12) |
 | `make -C firmware DIAG=idle1` | core 1 idles instead of running the safety cycle |
 | `make -C firmware DIAG=extfe` | bench: external encoder expected at 192.168.2.44 on the frontend network |
 
