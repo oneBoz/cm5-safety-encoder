@@ -23,8 +23,9 @@ exploration on 2026-12-14.
 - The `CKernel` card stays full width at the top, split inside into two columns: Fields
   on the left, Methods on the right. It collapses to one column on narrow screens.
 - The tier layout stays: `CKernel` on top; the "owns" connectors; `ZmqSubTask`,
-  `StatusServerTask` and `SafetyCore` in a row; `Monitor` under `SafetyCore` with the
-  notes beside it; and the `g_Shared` table below.
+  `StatusServerTask` and `SafetyCore` in a row; then `Monitor` in its own full-width,
+  two-column row, reached by a "contains" connector from `SafetyCore`; the notes; and the
+  `g_Shared` table below.
 - More space: a gap of about 28 px between tiers, taller "owns" connectors, more padding
   inside sections, and space between sections.
 - Accuracy fixes found while reviewing:

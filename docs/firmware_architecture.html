@@ -55,22 +55,35 @@ td:first-child{white-space:nowrap}
 .card .hd{padding:7px 10px;border-bottom:2px solid var(--k);display:flex;justify-content:space-between;gap:8px;align-items:baseline;flex-wrap:wrap}
 .card .hd b{font:700 14px ui-monospace,Menlo,monospace}
 .card .hd i{font-style:normal;font-size:11.5px;color:var(--k);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
-.card .sec{padding:6px 10px;border-bottom:1px dashed var(--k)}
+.card .sec{padding:10px 14px;border-bottom:1px dashed var(--k)}
 .card .sec:last-child{border-bottom:0}
-.card .sec div{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.5}
-.card .sec .n{color:var(--mute);font-family:system-ui,sans-serif}
-.card .sec .lbl{font:600 11px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin-bottom:2px}
+.card .sec div{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.65}
+.card .sec .n{color:var(--mute);font-family:system-ui,sans-serif;font-size:11.5px;margin-left:.5em}
+.card .sec .lbl{font:600 11px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin-bottom:4px}
+/* one member per line: name : Type  note (long notes wrap under the name) */
+.card .m{padding-left:1.5em;text-indent:-1.5em}
+.card .m .t{color:var(--k)}
+.card .sec .sub{font:600 10.5px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);opacity:.8;margin:8px 0 1px}
+.card .sec .lbl+.sub{margin-top:0}
+/* numbered steps; .m.in is an unnumbered sub-step */
+.card ol.st{list-style:none;margin:0;padding:0;counter-reset:st}
+.card ol.st>li{counter-increment:st}
+.card ol.st>li>.m:first-child::before{content:counter(st) ". ";color:var(--mute)}
+.card ol.st .m.in{padding-left:3em}
+/* fields | methods side by side (CKernel) */
+.card .cols{display:grid;grid-template-columns:1fr 1fr}
+.card .cols.c3{grid-template-columns:repeat(3,1fr)}
+.card .cols>.sec{border-bottom:0}
+.card .cols>.sec+.sec{border-left:1px dashed var(--k)}
 
-.cls{display:grid;gap:0}
-.row3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-.owns{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;text-align:center;font-size:12px;color:var(--mute);padding:4px 0}
-.owns div::before{content:"";display:block;width:2px;height:14px;background:var(--line);margin:0 auto}
+.cls{display:grid;gap:8px}
+.row3{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;align-items:start}
+.owns{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;text-align:center;font-size:12px;color:var(--mute);padding:0}
+.owns div::before{content:"";display:block;width:2px;height:24px;background:var(--line);margin:0 auto 2px}
 .owns div::after{content:"\25BC";display:block;font-size:10px;line-height:1;color:var(--line)}
-.under{display:grid;grid-template-columns:2fr 1fr;gap:14px;align-items:start}
-.vlink{font-size:12px;color:var(--mute);text-align:center;padding:4px 0}
-.vlink.r{grid-column:2}
+.owns.one div{grid-column:3}
 .notes{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mute);padding:6px 4px}
-@media (max-width:760px){.row3,.owns,.under{grid-template-columns:1fr}.owns div:not(:first-child){display:none}.vlink.r{grid-column:1}}
+@media (max-width:760px){.row3,.owns,.card .cols,.card .cols.c3{grid-template-columns:1fr}.card .cols>.sec+.sec{border-left:0;border-top:1px dashed var(--k)}.owns div:not(:first-child){display:none}.owns.one div{grid-column:1}}
 
 /* shared table directions */
 .dir{display:inline-flex;align-items:center;gap:4px;font:600 12px ui-monospace,Menlo,monospace;white-space:nowrap}
@@ -179,33 +192,63 @@ svg .ah{fill:var(--mute)}
 
 <div class="cls">
   <div class="card c0">
-    <div class="hd"><b>CKernel</b><i>core 0 &middot; firmware/kernel.h</i></div>
-    <div class="sec">
-      <div class="lbl">Circle services, built in declaration order ("do not change this order")</div>
-      <div>m_ActLED, m_Options, m_DeviceNameService, m_ExceptionHandler</div>
-      <div>m_Interrupt <span class="n">(GIC-400 driver; m_Serial, m_Timer, m_USBHCI keep its address)</span></div>
-      <div>m_Serial <span class="n">(uart10)</span> &middot; m_Timer &middot; m_Logger <span class="n">(writes to m_Serial)</span> &middot; m_USBHCI</div>
-      <div>m_Scheduler <span class="n">(cooperative tasks, core 0 only)</span></div>
-    </div>
-    <div class="sec">
-      <div class="lbl">Created in Initialize()</div>
-      <div>m_pNetEnc : CNetSubSystem <span class="n">(eth0, encoder network)</span> &middot; m_pNetFe : CNetSubSystem <span class="n">(USB NIC, frontend)</span></div>
-      <div>m_pZmq : ZmqSubTask &middot; m_pStatus : StatusServerTask</div>
-      <div>m_Core1Hw : Core1Hardware <span class="n">(ssi, ssiEl : BitBangSsiPort &middot; relay : GpioRelay &middot; inhibit : GpioInhibit; handed to SafetyCore)</span></div>
-      <div>m_pSafety : SafetyCore &middot; m_pRunner : CSafetyCoreRunner <span class="n">(CMultiCoreSupport; starts core 1)</span></div>
-    </div>
-    <div class="sec">
-      <div class="lbl">Initialize() steps, in order</div>
-      <div>ForceOutputsSafe() &middot; StartCircleServices() &middot; LogBuildInfo() &middot; CreateCore1Hardware() &middot; StartNetworks() &middot; FinishBootId() &middot; CreateTasks() &middot; StartCore1()</div>
-    </div>
-    <div class="sec">
-      <div class="lbl">Run() loop steps</div>
-      <div>StartTasks() &middot; Heartbeat() &middot; PollConsole() &middot; DrainEvents() &middot; EverySecond() &rarr; StatusLine(), LogDiagnostics() &middot; FaultTestHangCore0() <span class="n">(FAULT=hang-core0 only)</span></div>
-    </div>
-    <div class="sec">
-      <div class="lbl">Other</div>
-      <div>PanicHandler() &middot; m_Console : ConsoleReader <span class="n">(firmware/console_reader.h, host-tested)</span></div>
-      <div class="n">CSafetyCoreRunner lives in firmware/core1_runner.h; the DIAG=psci probe in firmware/diag_psci_probe.cpp; the log text (FormatEvent, FormatStatus, FormatZoneMapLine, FormatTolChange) in core/log_format.h</div>
+    <div class="hd"><b>CKernel</b><i>core 0, firmware/kernel.h</i></div>
+    <div class="cols">
+      <div class="sec"><div class="lbl">Fields</div>
+        <div class="sub">Circle services, in declaration order (do not change it)</div>
+        <div class="m">m_ActLED : <span class="t">CActLED</span></div>
+        <div class="m">m_Options : <span class="t">CKernelOptions</span></div>
+        <div class="m">m_DeviceNameService : <span class="t">CDeviceNameService</span></div>
+        <div class="m">m_ExceptionHandler : <span class="t">CExceptionHandler</span></div>
+        <div class="m">m_Interrupt : <span class="t">CInterruptSystem</span><span class="n">GIC-400; the next three keep its address</span></div>
+        <div class="m">m_Serial : <span class="t">CSerialDevice</span><span class="n">uart10</span></div>
+        <div class="m">m_Timer : <span class="t">CTimer</span></div>
+        <div class="m">m_Logger : <span class="t">CLogger</span><span class="n">writes to m_Serial</span></div>
+        <div class="m">m_USBHCI : <span class="t">CUSBHCIDevice</span></div>
+        <div class="m">m_Scheduler : <span class="t">CScheduler</span><span class="n">cooperative tasks, core 0 only</span></div>
+        <div class="sub">Created in Initialize()</div>
+        <div class="m">m_pNetEnc : <span class="t">CNetSubSystem*</span><span class="n">eth0, encoder network</span></div>
+        <div class="m">m_pNetFe : <span class="t">CNetSubSystem*</span><span class="n">USB NIC, frontend</span></div>
+        <div class="m">m_pZmq : <span class="t">ZmqSubTask*</span></div>
+        <div class="m">m_pStatus : <span class="t">StatusServerTask*</span></div>
+        <div class="m">m_Core1Hw : <span class="t">Core1Hardware</span><span class="n">ssi, ssiEl, relay, inhibit; handed to SafetyCore</span></div>
+        <div class="m">m_pSafety : <span class="t">SafetyCore*</span></div>
+        <div class="m">m_pRunner : <span class="t">CSafetyCoreRunner*</span><span class="n">starts core 1</span></div>
+        <div class="sub">Loop state</div>
+        <div class="m">m_Console : <span class="t">ConsoleReader</span><span class="n">host-tested</span></div>
+        <div class="m">m_Core1Logged : <span class="t">bool</span></div>
+        <div class="m">m_LastStatusTicks : <span class="t">unsigned</span></div>
+        <div class="m">m_Seconds : <span class="t">unsigned</span></div>
+      </div>
+      <div class="sec"><div class="lbl">Methods</div>
+        <div class="sub">Public</div>
+        <div class="m">CKernel()</div>
+        <div class="m">Initialize()</div>
+        <div class="m">Run()<span class="n">never returns</span></div>
+        <div class="m">PanicHandler()<span class="n">static; relay low, watchdog armed</span></div>
+        <div class="sub">Initialize() steps</div>
+        <ol class="st">
+          <li><div class="m">ForceOutputsSafe()</div></li>
+          <li><div class="m">StartCircleServices()</div></li>
+          <li><div class="m">LogBuildInfo()</div></li>
+          <li><div class="m">CreateCore1Hardware()</div></li>
+          <li><div class="m">StartNetworks()</div></li>
+          <li><div class="m">FinishBootId()</div></li>
+          <li><div class="m">CreateTasks()</div></li>
+          <li><div class="m">StartCore1()</div></li>
+        </ol>
+        <div class="sub">Run() steps</div>
+        <ol class="st">
+          <li><div class="m">StartTasks()<span class="n">once, before the loop</span></div></li>
+          <li><div class="m">Heartbeat()</div></li>
+          <li><div class="m">PollConsole()</div></li>
+          <li><div class="m">DrainEvents()</div></li>
+          <li><div class="m">EverySecond()</div>
+            <div class="m in">StatusLine()</div>
+            <div class="m in">LogDiagnostics()<span class="n">every 10th second</span></div></li>
+        </ol>
+        <div class="m">FaultTestHangCore0()<span class="n">FAULT=hang-core0 only</span></div>
+      </div>
     </div>
   </div>
 
@@ -214,61 +257,154 @@ svg .ah{fill:var(--mute)}
   <div class="row3">
     <div class="card c0">
       <div class="hd"><b>ZmqSubTask</b><i>core 0 task</i></div>
-      <div class="sec"><div class="lbl">Base</div><div>CTask, ZmtpSubSession::Sink</div></div>
+      <div class="sec"><div class="lbl">Base</div>
+        <div class="m">CTask</div>
+        <div class="m">ZmtpSubSession::Sink</div></div>
       <div class="sec"><div class="lbl">Fields</div>
-        <div>m_socket <span class="n">(TCP)</span></div>
-        <div>m_session : ZmtpSubSession</div>
-        <div>m_counters : ExtCounters</div>
-        <div>m_out : ExtInput</div></div>
+        <div class="m">m_net : <span class="t">CNetSubSystem*</span></div>
+        <div class="m">m_socket : <span class="t">CSocket*</span><span class="n">TCP</span></div>
+        <div class="m">m_session : <span class="t">ZmtpSubSession</span></div>
+        <div class="m">m_counters : <span class="t">ExtCounters</span></div>
+        <div class="m">m_out : <span class="t">ExtInput</span><span class="n">what core 1 sees</span></div>
+        <div class="m">m_connected : <span class="t">bool</span></div>
+        <div class="m">m_connectStartMs : <span class="t">unsigned</span></div></div>
       <div class="sec"><div class="lbl">Methods</div>
-        <div>Run() &middot; TryConnect() &middot; Disconnect()</div>
-        <div>OnMessage() &middot; Send() &middot; Publish()</div></div>
+        <div class="m">ZmqSubTask(net)</div>
+        <div class="m">Run()</div>
+        <div class="m">Counters()</div>
+        <div class="m">Connected()</div>
+        <div class="m">TryConnect()</div>
+        <div class="m">Disconnect()</div>
+        <div class="m">Publish()</div>
+        <div class="m">Send()<span class="n">Sink callback</span></div>
+        <div class="m">OnMessage()<span class="n">Sink callback</span></div></div>
     </div>
     <div class="card c0">
       <div class="hd"><b>StatusServerTask</b><i>core 0 task</i></div>
-      <div class="sec"><div class="lbl">Base</div><div>CTask</div></div>
+      <div class="sec"><div class="lbl">Base</div>
+        <div class="m">CTask</div></div>
       <div class="sec"><div class="lbl">Fields</div>
-        <div>m_responder : StatusResponder</div>
-        <div>m_guard : SetGuard <span class="n">(HMAC, rate limit)</span></div>
-        <div>m_requester : TolRequester</div>
-        <div>m_torn, m_setTimeouts</div></div>
-      <div class="sec"><div class="lbl">Methods</div><div>Run() &middot; HandleSet() &middot; ForwardAndWait()</div></div>
+        <div class="m">m_net : <span class="t">CNetSubSystem*</span></div>
+        <div class="m">m_responder : <span class="t">StatusResponder</span></div>
+        <div class="m">m_guard : <span class="t">SetGuard</span><span class="n">HMAC, rate limit</span></div>
+        <div class="m">m_requester : <span class="t">TolRequester</span></div>
+        <div class="m">m_torn : <span class="t">uint32_t</span><span class="n">torn snapshot reads</span></div>
+        <div class="m">m_setTimeouts : <span class="t">uint32_t</span></div>
+        <div class="m">m_ignoredLogged : <span class="t">uint32_t</span></div></div>
+      <div class="sec"><div class="lbl">Methods</div>
+        <div class="m">StatusServerTask(net, bootId)</div>
+        <div class="m">Run()</div>
+        <div class="m">HandleSet()</div>
+        <div class="m">ForwardAndWait()</div>
+        <div class="sub">Accessors, for the diag: lines</div>
+        <div class="m">Responder()</div>
+        <div class="m">Guard()</div>
+        <div class="m">TornSnapshots()</div>
+        <div class="m">SetTimeouts()</div></div>
     </div>
     <div class="card c1">
       <div class="hd"><b>SafetyCore</b><i>core 1</i></div>
       <div class="sec"><div class="lbl">Fields</div>
-        <div>m_ssi, m_ssiEl : BitBangSsiPort</div>
-        <div>m_relay : GpioRelay &middot; m_inhibit : GpioInhibit</div>
-        <div>m_clock : CircleClock</div>
-        <div>m_watchdog : CircleWatchdog</div>
-        <div>m_monitor : Monitor</div>
-        <div>m_ext, m_tol, m_lastAck, m_worstUs, m_next <span class="n">(cycle state)</span></div></div>
+        <div class="sub">Hardware</div>
+        <div class="m">m_ssi : <span class="t">BitBangSsiPort*</span><span class="n">azimuth</span></div>
+        <div class="m">m_relay : <span class="t">GpioRelay*</span></div>
+        <div class="m">m_ssiEl : <span class="t">BitBangSsiPort*</span><span class="n">elevation, own clock (zone build)</span></div>
+        <div class="m">m_inhibit : <span class="t">GpioInhibit*</span><span class="n">zone build</span></div>
+        <div class="m">m_clock : <span class="t">CircleClock</span></div>
+        <div class="m">m_watchdog : <span class="t">CircleWatchdog</span></div>
+        <div class="m">m_monitor : <span class="t">Monitor</span></div>
+        <div class="sub">Cycle state</div>
+        <div class="m">m_ext : <span class="t">ExtInput</span><span class="n">last good mailbox copy</span></div>
+        <div class="m">m_tol : <span class="t">TolApplier</span></div>
+        <div class="m">m_lastAck : <span class="t">uint32_t</span></div>
+        <div class="m">m_worstUs : <span class="t">uint32_t</span><span class="n">longest cycle</span></div>
+        <div class="m">m_next : <span class="t">uint64_t</span><span class="n">start of next cycle</span></div>
+        <div class="m">m_runSince : <span class="t">uint64_t</span><span class="n">FAULT=hang-core1 only</span></div></div>
       <div class="sec"><div class="lbl">Methods</div>
-        <div>SafetyCore(Core1Hardware) &middot; Run() <span class="n">(1 ms loop, never returns)</span></div>
-        <div>Start() &middot; WaitNextTick() &middot; ReadInputs() &rarr; ReadFrames() &middot; ApplyTolRequest() &middot; DriveOutputs() &middot; Publish() &middot; FaultTestHangCore1() <span class="n">(FAULT=hang-core1 only)</span></div></div>
+        <div class="m">SafetyCore(Core1Hardware)</div>
+        <div class="m">Run()<span class="n">1 ms loop, never returns</span></div>
+        <div class="sub">Run() steps</div>
+        <ol class="st">
+          <li><div class="m">Start()<span class="n">once, before the loop</span></div></li>
+          <li><div class="m">WaitNextTick()</div></li>
+          <li><div class="m">ReadInputs()</div>
+            <div class="m in">ReadFrames()</div></li>
+          <li><div class="m">ApplyTolRequest()<span class="n">then Monitor::Step()</span></div></li>
+          <li><div class="m">DriveOutputs()</div></li>
+          <li><div class="m">Publish()<span class="n">then kick the watchdog if healthy</span></div></li>
+        </ol>
+        <div class="m">FaultTestHangCore1()<span class="n">FAULT=hang-core1 only</span></div></div>
     </div>
   </div>
 
-  <div class="under" style="margin-top:6px">
-    <div class="notes">
-      <div>Both tasks talk to core 1 only through <code>g_Shared</code> (below). Neither ever touches a GPIO pin.</div>
-      <div><code>CSafetyCoreRunner::Run(nCore)</code>: core 1 calls <code>SafetyCore::Run()</code>; cores 2 and 3 return and stay idle.</div>
-    </div>
-    <div>
-      <div class="vlink">&#9660; contains</div>
-      <div class="card co">
-        <div class="hd"><b>Monitor</b><i>core/monitor.h &middot; pure</i></div>
-        <div class="sec"><div class="lbl">Fields</div>
-          <div>m_enc, m_encEl : EncoderMonitor</div>
-          <div>m_ext : ExtChannel</div>
-          <div>m_cross, m_crossEl : CrossCheck</div>
-          <div>m_limit : LimitMonitor <span class="n">(trip latch)</span></div>
-          <div>m_sup : Supervisor</div>
-          <div>m_zone : ZoneInhibit <span class="n">(zone build)</span></div></div>
-        <div class="sec"><div class="lbl">Methods</div>
-          <div>Step() &middot; CheckOutput(s)() &middot; SetTolerance()</div></div>
+  <div class="owns one"><div>contains</div></div>
+
+  <div class="card co">
+    <div class="hd"><b>Monitor</b><i>core/monitor.h, pure</i></div>
+    <div class="cols c3">
+      <div class="sec"><div class="lbl">Fields</div>
+        <div class="sub">Components</div>
+        <div class="m">m_p : <span class="t">MonitorParams</span></div>
+        <div class="m">m_enc : <span class="t">EncoderMonitor</span></div>
+        <div class="m">m_ext : <span class="t">ExtChannel</span></div>
+        <div class="m">m_cross : <span class="t">CrossCheck</span></div>
+        <div class="m">m_limit : <span class="t">LimitMonitor</span><span class="n">trip latch</span></div>
+        <div class="m">m_sup : <span class="t">Supervisor</span></div>
+        <div class="sub">Last cycle's view, for the snapshot and events</div>
+        <div class="m">m_nowUs : <span class="t">uint64_t</span></div>
+        <div class="m">m_startUs : <span class="t">uint64_t</span><span class="n">first cycle, uptime origin</span></div>
+        <div class="m">m_cycle : <span class="t">uint32_t</span></div>
+        <div class="m">m_encStatus : <span class="t">EncoderStatus</span></div>
+        <div class="m">m_extStatus : <span class="t">ExtStatus</span></div>
+        <div class="m">m_crossResult : <span class="t">CrossCheckResult</span></div>
+        <div class="m">m_extIn : <span class="t">ExtInput</span></div>
+        <div class="m">m_first : <span class="t">bool</span></div>
+        <div class="m">m_tolUrad : <span class="t">uint32_t</span><span class="n">active cross-check tolerance</span></div>
+        <div class="m">m_tolGen : <span class="t">uint32_t</span></div>
+        <div class="m">m_prevExtValid : <span class="t">bool</span></div>
+        <div class="m">m_prevExtReason : <span class="t">ExtInvalid</span></div>
+        <div class="m">m_posAbove : <span class="t">bool</span><span class="n">last trusted position above testPos</span></div>
+      </div>
+      <div class="sec"><div class="lbl">Fields, zone inhibit</div>
+        <div class="sub">Used when the zone is enabled</div>
+        <div class="m">m_encEl : <span class="t">EncoderMonitor</span></div>
+        <div class="m">m_crossEl : <span class="t">CrossCheck</span></div>
+        <div class="m">m_zone : <span class="t">ZoneInhibit</span></div>
+        <div class="m">m_elStatus : <span class="t">EncoderStatus</span></div>
+        <div class="m">m_crossElResult : <span class="t">CrossCheckResult</span></div>
+        <div class="m">m_zoneStep : <span class="t">ZoneStep</span></div>
+        <div class="m">m_azMdeg : <span class="t">int32_t</span></div>
+        <div class="m">m_elMdeg : <span class="t">int32_t</span></div>
+        <div class="m">m_mapOk : <span class="t">bool</span></div>
+        <div class="m">m_inhMismatch : <span class="t">bool</span><span class="n">last inhibit readback differed</span></div>
+        <div class="m">m_azWithinTol : <span class="t">bool</span></div>
+        <div class="m">m_elWithinTol : <span class="t">bool</span></div>
+        <div class="m">m_sha16 : <span class="t">char[17]</span></div>
+      </div>
+      <div class="sec"><div class="lbl">Methods</div>
+        <div class="sub">Public</div>
+        <div class="m">Monitor(MonitorParams)</div>
+        <div class="m">Step()<span class="n">one 1 ms cycle</span></div>
+        <div class="m">SetTolerance()</div>
+        <div class="m">CheckOutput()<span class="n">relay readback</span></div>
+        <div class="m">CheckOutputs()<span class="n">relay and inhibit readback (zone build)</span></div>
+        <div class="m">ActiveToleranceUrad()</div>
+        <div class="m">ToleranceGeneration()</div>
+        <div class="m">ZoneMapOk()</div>
+        <div class="m">Encoder()</div>
+        <div class="m">Super()</div>
+        <div class="m">Tripped()</div>
+        <div class="sub">Private</div>
+        <div class="m">AddEvent()</div>
+        <div class="m">SubjectOf()</div>
+        <div class="m">FillSnapshot()</div>
       </div>
     </div>
+  </div>
+
+  <div class="notes">
+    <div>Both tasks talk to core 1 only through <code>g_Shared</code> (below). Neither ever touches a GPIO pin.</div>
+    <div><code>CSafetyCoreRunner::Run(nCore)</code>: core 1 calls <code>SafetyCore::Run()</code>; cores 2 and 3 return and stay idle.</div>
   </div>
 
   <h3>g_Shared : SharedState <span class="src">(firmware/shared_state.h; lock-free, one writer per field)</span></h3>
@@ -288,6 +424,7 @@ svg .ah{fill:var(--mute)}
     </div>
   </div>
   <p class="src" style="margin-top:8px"><b>Layering:</b> <code>hal_circle.h</code> implements the <code>ISsiPort</code> / <code>IRelayOutput</code> / <code>IClock</code> / <code>IWatchdog</code> interfaces from <code>core/hal.h</code>, so <code>Monitor</code> never sees Circle.</p>
+<p class="src" style="margin-top:4px"><b>Where helpers live:</b> <code>CSafetyCoreRunner</code> in <code>firmware/core1_runner.h</code>; <code>ConsoleReader</code> in <code>firmware/console_reader.h</code>; the DIAG=psci probe in <code>firmware/diag_psci_probe.cpp</code>; the log text (<code>FormatEvent</code>, <code>FormatStatus</code>, <code>FormatZoneMapLine</code>, <code>FormatTolChange</code>) in <code>core/log_format.h</code>.</p>
 </div>
 
 <!-- ============================================================ -->

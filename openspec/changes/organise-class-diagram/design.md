@@ -109,7 +109,13 @@ Inside the `CKernel` card, a `.cols` wrapper holds two `.sec` blocks side by sid
 
 - Fields go on the left, Methods on the right, with a dashed divider between them.
 - Below 760 px the wrapper becomes one column, with Fields above Methods.
-- Only `CKernel` uses `.cols`. The smaller cards stay single column in the 3-column row.
+- `CKernel` and `Monitor` use `.cols`. The three task cards stay single column in the
+  3-column row.
+- `Monitor` has 14 methods and 32 fields, so it gets its own full-width row under the
+  three task cards. A "contains" connector runs to it from under `SafetyCore`. Its
+  field groups are components, last cycle's view, and zone inhibit. The two notes
+  about `g_Shared` and `CSafetyCoreRunner` move under that row. (Decided during apply,
+  2026-12-14. A one-third-width card would have been about 55 lines tall.)
 
 ### D5. Spacing
 
@@ -145,6 +151,8 @@ outside zone builds.
 
 ## Risks / Trade-offs
 
+- [`Monitor` lists about 45 members.] → The full-width two-column card keeps it to
+  about 25 rows.
 - [The `CKernel` card becomes tall: about 22 field lines and 21 method lines.] → The two
   columns keep it to about 25 rows at full width. That is acceptable for the main class.
 - [The cards drift from the headers again after the next refactor.] → One line per member
