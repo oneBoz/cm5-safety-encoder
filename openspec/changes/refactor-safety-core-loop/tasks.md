@@ -35,13 +35,15 @@
 
 ## 6. Docs
 
-- [ ] 6.1 Update `docs/firmware_architecture.html`:
+- [x] 6.1 Update `docs/firmware_architecture.html`:
   - the `SafetyCore` card and component table: the step methods and `Core1Hardware`;
   - section 6 (the core-1 cycle): the named steps in order;
   - the `CKernel` card: `m_Core1Hw` instead of the four pointers;
   - the file list: add `core/log_format.{h,cpp}`.
 
   Check that the page's tags balance (the same Python parser check as before), then open the page in a browser (manual check)
+
+  Done: updated in 11bb26c; tags balance; the user checked the page in a browser on 2026-12-14.
 
 ## 7. Board verification
 

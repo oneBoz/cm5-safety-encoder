@@ -30,7 +30,9 @@
 - [x] 6.3 Build `make ZONE=1` and a `DIAG=psci` image, boot each on the board, and check that the zone boot lines (`ZONE map ...`, `zone inhibit: ...`) and the `PSCI diag:` lines appear as they did before the refactor. The `ZONE=1` boot must be followed by `core1 alive`. A `DIAG=psci` image never starts core 1, with any source (see the note), so for it the check is that it fails the same way as the pre-refactor build (on-target serial log check)
   - Done 2026-12-12, from RAM: `refz.img` (refactored, `ZONE=1`) printed `ZONE map 540x90 @1.0deg sha=799f9bdd394345e5` and the `zone inhibit:` line, then `core1 alive`. `refacz.img` (refactored, `ZONE=1 DIAG=psci`) and `prez.img` (`ce87f25`, before the refactor, `ZONE=1 DIAG=psci`) printed identical zone lines and identical `PSCI diag:` lines, value for value, and both then logged `CPU core 1 did not start` and `cannot start core 1` at 1.51 s, followed by the fail-safe reset.
   - Note: core 1 cannot start after the PSCI probe. This problem predates the change and is outside its scope; the Nov 25 PSCI boot failed the same way. Circle's `CPU_ON` for core 1 returns 0, but core 1 never reports in, while cores 2 and 3 start normally. Fixing or removing `DIAG=psci` is a separate decision (proposal, Out of scope).
-- [ ] 6.4 Run `make -C tests` and check that every host test, including the new console reader test, passes, and that `docs/firmware_architecture.html` still matches the refactored code. Update its `CKernel` card and component table to list the new methods and files, then open the page in a browser to check it (host unit test and manual check)
+- [x] 6.4 Run `make -C tests` and check that every host test, including the new console reader test, passes, and that `docs/firmware_architecture.html` still matches the refactored code. Update its `CKernel` card and component table to list the new methods and files, then open the page in a browser to check it (host unit test and manual check)
+
+  Done: 193 host tests pass (2026-12-14); page matches the code after 11bb26c; the user checked it in a browser on 2026-12-14.
 
 ## Workflow follow-up
 
