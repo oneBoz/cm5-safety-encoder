@@ -33,12 +33,19 @@
 
 ## 4. On the board
 
-- [ ] 4.1 Build the manual test image (`make ZONE=1 EL_SOURCE=manual`, adding `DIAG=extfe` while the board's eth0 cable is missing) and boot it from RAM over TFTP. The firmware is unchanged by this change, and this image is never deployed as `k.img` or flashed. With the console open:
+- [x] 4.1 Build the manual test image (`make ZONE=1 EL_SOURCE=manual`, adding `DIAG=extfe` while the board's eth0 cable is missing) and boot it from RAM over TFTP. The firmware is unchanged by this change, and this image is never deployed as `k.img` or flashed. With the console open:
   - drag the handle from +45° through a zone edge and back;
   - check on the serial log that the `TESTEL` lines are at least 250 ms apart, that one `ZONE inhibit` and one `ZONE clear` appear per crossing, and that the `diag:` line shows `rate-limited 0`;
   - check that the cursor follows the board's elevation.
 
   (on-target serial log check and manual check in the browser)
+
+  Done 2026-12-14 (boot id 3E3EC779, `manual-el-fe.img` 390728 B from RAM over TFTP, `+manual-el` and `TEST BUILD` lines, azimuth still at −77.8°, no trips during the run):
+  - 26 `TESTEL` sets (gen 29–54), board-side gaps 258–6441 ms, at most 4 in any 1 s window;
+  - drag up 10.4 → 44.4: one `ZONE inhibit` at el +24.1; drag down 44.2 → 10.5: one `ZONE clear` at el +22.0;
+  - every `diag:` line `not applied 0 (... rate-limited 0, rejected 0)`; the user saw the cursor follow the handle.
+
+  A first run with a 250 ms page gap gave board-side gaps down to 248 ms (the bridge's status request before each XSET adds jitter), so the page gap was raised to 260 ms (design D3). That run also tripped `discrepancy on az` before any set, because the azimuth moved (the known simulator follow lag), and was repeated with the shaft still.
 
 ## Workflow follow-up
 

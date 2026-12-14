@@ -370,12 +370,14 @@
   // status last changed (its uptime moved); stale after ZONE_STALE_MS.
   var ZONE_STALE_MS = 2500, zones = null, zonesErr = null, zonesBusy = false, zoneKey = null, zoneFreshAt = 0, zoneDrawn = null;
   // manual elevation test build (openspec add-elevation-drag-handle, design D3/D4):
-  // one sender with one request in flight and >= 250 ms between requests.
+  // one sender with one request in flight and >= 260 ms between requests (the spec's
+  // 250 ms plus margin for the bridge's status round trip, so the board's own
+  // TESTEL timestamps are also >= 250 ms apart; measured on the bench 2026-12-14).
   //   elConfirmed  the board's target from the last reply (deg), null if none yet
   //   elWanted     the latest value asked for and not yet sent, or null
   //   elForce      send elWanted even if it equals the last value sent (Set, row click)
   //   elDrag       pointer id of the active handle drag, or null
-  var EL_MIN_GAP_MS = 250;
+  var EL_MIN_GAP_MS = 260;
   var elConfirmed = null, elWanted = null, elForce = false, elInFlight = false, elInFlightVal = null,
       elLastSent = null, elLastSentAt = -1e9, elTimer = null, elDrag = null;
 

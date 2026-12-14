@@ -327,7 +327,7 @@ def drag_handle_checks(c, outdir, tmpdir, key):
         check("drag: readout shown while dragging", label == "visible", str(label))
         gaps = c.js("(function(){var t=window.__elSends,g=[];for(var i=1;i<t.length;i++)g.push(t[i]-t[i-1]);return g;})()") or []
         check("drag: 2 s drag sends 2..9 requests", 2 <= n <= 9, f"{n} sent over {drag_s:.2f} s")
-        check("drag: requests at least 250 ms apart", gaps and min(gaps) >= 249,
+        check("drag: requests at least 260 ms apart", gaps and min(gaps) >= 259,
               f"min gap {gaps and round(min(gaps))} ms over {len(gaps) + 1} sends")
         check("drag: final value 10.0 applied within 1 s of release", dt is not None and dt <= 1.0, f"{dt and round(dt, 2)} s: {res()}")
         check("drag: no rate-limited increase on the board", "rate-limited 0)" in lt or "rate-limited" not in lt,
@@ -351,8 +351,8 @@ def drag_handle_checks(c, outdir, tmpdir, key):
         hx, hy = handle_xy()
         n0 = sets()
         mouse("mousePressed", hx, hy)
-        mouse("mouseMoved", hx, y_of(20.0))        # sent at once (last send > 250 ms ago)
-        mouse("mouseMoved", hx, y_of(40.0))        # pending: inside the 250 ms gap
+        mouse("mouseMoved", hx, y_of(20.0))        # sent at once (last send > 260 ms ago)
+        mouse("mouseMoved", hx, y_of(40.0))        # pending: inside the 260 ms gap
         key("Escape", 27)
         mouse("mouseReleased", hx, y_of(40.0))
         time.sleep(1.0)

@@ -47,9 +47,10 @@
   - `inFlight`: whether a request is in flight;
   - `lastSentAt`: when the last request went out;
   - `lastSent`: the value of that request.
-- **When it sends:** when nothing is in flight, `wanted` differs from `lastSent`, and at least 250 ms have passed since `lastSentAt`. Otherwise it sets a timer for the remaining time, or waits for the reply.
-- So the handle sends at most 4 a second, and the final value goes out at most 250 ms after the last move, plus one round trip: well inside the 1 s bound.
-- **Set button and row clicks:** they use the same path, so a Set during a drag cannot overlap a handle request. Clicking Set right after an earlier Set may wait up to 250 ms; it is still shown within 1 s.
+- **When it sends:** when nothing is in flight, `wanted` differs from `lastSent`, and at least 260 ms have passed since `lastSentAt`. Otherwise it sets a timer for the remaining time, or waits for the reply.
+- So the handle sends at most 4 a second, and the final value goes out at most 260 ms after the last move, plus one round trip: well inside the 1 s bound.
+- **Set button and row clicks:** they use the same path, so a Set during a drag cannot overlap a handle request. Clicking Set right after an earlier Set may wait up to 260 ms; it is still shown within 1 s.
+- **Why 260, not 250:** the spec bounds the gap at 250 ms. On the bench (4.1 first run, 2026-12-14) the board's `TESTEL` timestamps came 248–255 ms apart with a 250 ms page gap: the bridge's status request before each XSET adds a few ms of jitter. 260 ms keeps the board-side gap above 250 ms, at 3.8 requests a second.
 - **Budget:** 4 a second leaves 6 for tolerance changes and retries. A request with no reply is retried by the bridge up to 3 times, so one failing request uses at most 3 of the 10.
 - *Alternative:* send only on release. Rejected: the point is to watch the inhibit change while dragging.
 

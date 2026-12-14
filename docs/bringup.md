@@ -417,7 +417,7 @@ with a **Set** button. To set a value, either:
 - drag the orange **handle** on the map's left edge (on the elevation axis)
   up or down. A label beside it shows the value, in 0.1° steps, clamped to
   the travel. While you drag, the page sends the value at most 4 times a
-  second (at least 250 ms apart, only when it changed), so a slow drag walks
+  second (at least 260 ms apart, only when it changed), so a slow drag walks
   the elevation through a zone edge one step at a time. The value under the
   pointer when you let go is always sent, within a second. Press **Esc**
   during a drag to cancel it: nothing more is sent, and the line goes back
