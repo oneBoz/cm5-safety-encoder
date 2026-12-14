@@ -65,7 +65,8 @@ size_t FormatEvent(const MonitorEvent &e, char *buf, size_t cap) {
     return t.Len();
 }
 
-size_t FormatStatus(const StatusSnapshot &s, uint64_t nowUs, char *buf, size_t cap, bool elManual) {
+size_t FormatStatus(const StatusSnapshot &s, uint64_t nowUs, char *buf, size_t cap, bool elManual,
+                    bool extSwitchable) {
     TextBuf t(buf, cap);
     t.Timestamp(nowUs).Str(" STATUS ");
     if (s.tripped) t.Str("tripped: ").Str(TripReasonName(s.reason));
@@ -90,6 +91,7 @@ size_t FormatStatus(const StatusSnapshot &s, uint64_t nowUs, char *buf, size_t c
             .Str(ZoneCauseName((ZoneCause)s.zoneCause)).Str(" map=").Str(s.mapSha16);
         if (elManual) t.Str(" el_src=manual");
     }
+    if (extSwitchable) t.Str(s.extSim ? " ext_src=sim" : " ext_src=real");
     return t.Len();
 }
 
@@ -157,6 +159,24 @@ size_t FormatTestEl(uint64_t timeUs, TolResult r, int32_t requestedMdeg, int32_t
         from();
         t.Str(" not applied: ").Str(TolResultName(r)).Str(" (target ").Fixed(targetMdeg / 1000.0, 3).Ch(')');
     }
+    return t.Len();
+}
+
+static const char *SourceName(uint8_t source) { return source == cfg::EXT_SOURCE_SIM ? "sim" : "real"; }
+
+size_t FormatExtSwitchBootLine(uint8_t bootSource, char *buf, size_t cap) {
+    TextBuf t(buf, cap);
+    t.Str("BENCH BUILD: external encoder switchable (boot source ").Str(SourceName(bootSource)).Ch(')');
+    return t.Len();
+}
+
+size_t FormatExtSource(uint64_t timeUs, TolResult r, uint8_t source, uint32_t generation,
+                       const uint8_t ip[4], char *buf, size_t cap) {
+    TextBuf t(buf, cap);
+    t.Timestamp(timeUs).Str(" EXTSRC ");
+    if (r == TolResult::Applied) t.Str("source=").Str(SourceName(source)).Str(" gen=").U32(generation);
+    else t.Str("refused: ").Str(TolResultName(r)).Str(" source=").Str(SourceName(source));
+    t.Str(" from ").U32(ip[0]).Ch('.').U32(ip[1]).Ch('.').U32(ip[2]).Ch('.').U32(ip[3]);
     return t.Len();
 }
 

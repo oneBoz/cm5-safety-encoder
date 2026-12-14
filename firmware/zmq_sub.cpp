@@ -13,10 +13,35 @@ namespace se {
 static const char From[] = "zmq";
 static constexpr unsigned HANDSHAKE_TIMEOUT_MS = 3000;
 
-ZmqSubTask::ZmqSubTask(CNetSubSystem *net)
-    : CTask(TASK_STACK_SIZE, TRUE), m_net(net), m_socket(nullptr), m_out{}, m_connected(false), m_connectStartMs(0) {
+ZmqSubTask::ZmqSubTask(const ExtEndpoint &real, const ExtEndpoint &sim, uint8_t bootSource)
+    : CTask(TASK_STACK_SIZE, TRUE), m_ep{real, sim}, m_source(bootSource > 1 ? 0 : bootSource), m_gen(0),
+      m_noNetLogged(false), m_socket(nullptr), m_out{}, m_connected(false), m_connectStartMs(0) {
     SetName("zmqsub");
     Publish();  // disconnected
+}
+
+// Switchable build: follow core 1's selection. A new generation drops the
+// current connection (not counted as a loss) and connects to the new endpoint
+// at once; until then everything published still carries the old generation,
+// which core 1 already ignores.
+bool ZmqSubTask::FollowSelection() {
+#if CFG_EXT_SWITCHABLE
+    ExtSelectBox sel;
+    if (!g_Shared.extSelect.Read(&sel, 4) || sel.gen == m_gen) return false;
+    if (m_socket != nullptr) Disconnect("source switched", false);
+    m_source = sel.source > 1 ? 0 : sel.source;
+    m_gen = sel.gen;
+    m_noNetLogged = false;
+    m_out.gen = m_gen;
+    Publish();   // disconnected, new generation
+    const uint8_t *h = m_ep[m_source].host;
+    CLogger::Get()->Write(From, LogNotice, "source switched to %s (%u.%u.%u.%u:%u), generation %u",
+                          m_source == cfg::EXT_SOURCE_SIM ? "sim" : "real", h[0], h[1], h[2], h[3],
+                          cfg::EXT_PORT, m_gen);
+    return true;
+#else
+    return false;
+#endif
 }
 
 void ZmqSubTask::Publish() {
@@ -59,8 +84,17 @@ void ZmqSubTask::OnMessage(const uint8_t *body, size_t stored, uint64_t fullLen)
 }
 
 bool ZmqSubTask::TryConnect() {
-    CIPAddress host(cfg::EXT_HOST);
-    m_socket = new CSocket(m_net, IPPROTO_TCP);
+    const ExtEndpoint &ep = m_ep[m_source];
+    if (ep.net == nullptr) {
+        if (!m_noNetLogged) {
+            CLogger::Get()->Write(From, LogWarning, "ext-disconnected: network for %u.%u.%u.%u not available",
+                                  ep.host[0], ep.host[1], ep.host[2], ep.host[3]);
+            m_noNetLogged = true;
+        }
+        return false;
+    }
+    CIPAddress host(ep.host);
+    m_socket = new CSocket(ep.net, IPPROTO_TCP);
     if (m_socket == nullptr) return false;
     if (m_socket->Connect(host, cfg::EXT_PORT) != 0) {
         delete m_socket;
@@ -75,19 +109,18 @@ bool ZmqSubTask::TryConnect() {
         return false;
     }
     CLogger::Get()->Write(From, LogNotice, "TCP connected to %u.%u.%u.%u:%u, ZMTP handshake",
-                          cfg::EXT_HOST[0], cfg::EXT_HOST[1], cfg::EXT_HOST[2], cfg::EXT_HOST[3],
-                          cfg::EXT_PORT);
+                          ep.host[0], ep.host[1], ep.host[2], ep.host[3], cfg::EXT_PORT);
     return true;
 }
 
-void ZmqSubTask::Disconnect(const char *why) {
+void ZmqSubTask::Disconnect(const char *why, bool countLoss) {
     bool wasRunning = m_session.GetState() == ZmtpSubSession::State::Running;
     delete m_socket;
     m_socket = nullptr;
     m_connected = false;
     m_out.hasSample = false;
     m_session.Reset();
-    if (wasRunning) m_counters.connectionLosses++;
+    if (wasRunning && countLoss) m_counters.connectionLosses++;
     Publish();
     CLogger::Get()->Write(From, LogWarning, "ext-disconnected: %s (losses %u)", why,
                           m_counters.connectionLosses);
@@ -101,6 +134,10 @@ void ZmqSubTask::Run() {
 
     for (;;) {
         unsigned nowMs = CTimer::Get()->GetTicks() * (1000 / HZ);
+        if (FollowSelection()) {
+            firstAttempt = true;   // connect to the new endpoint at once
+            wasRunning = false;
+        }
         if (!m_connected) {
             if (firstAttempt || nowMs - lastAttemptMs >= cfg::EXT_RECONNECT_MS) {
                 firstAttempt = false;

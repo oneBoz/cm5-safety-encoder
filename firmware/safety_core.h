@@ -29,6 +29,7 @@ private:
     MonitorInputs ReadInputs(uint64_t now);
     void ReadFrames(MonitorInputs *in);
     void ApplyTolRequest();
+    void ApplyExtSourceRequest();
     void DriveOutputs(MonitorOutputs *out);
     void Publish(MonitorOutputs *out, uint64_t now);
 #ifdef SE_FAULT_HANG_CORE1
@@ -48,6 +49,9 @@ private:
     // Cycle state, set by Start().
     ExtInput   m_ext{};        // last good mailbox copy
     TolApplier m_tol;
+#if CFG_EXT_SWITCHABLE
+    TolApplier m_extSrc;
+#endif
     uint32_t   m_lastAck = 0;  // ackRequests seen last cycle
     uint32_t   m_worstUs = 0;  // longest cycle so far
     uint64_t   m_next = 0;     // start of the next cycle

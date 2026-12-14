@@ -43,6 +43,8 @@ struct StatusExtras {
     uint32_t bootId;
     uint32_t setNotApplied;   // XSET datagrams that did not change the tolerance
     bool     elManual = false;  // EL_SOURCE=manual build: v4 zone flag 0x10
+    bool     extSwitchable = false;  // EXT_SWITCH=1 build: v4 flag 0x20
+    bool     extSim = false;         // simulator selected: v4 flag 0x40
 };
 
 // Builds the 96-byte version 2 response.
@@ -68,7 +70,9 @@ void BuildXrspV3(const StatusSnapshot &s, uint32_t requestId, const char buildId
 // v3 bytes 0..79 (version 4), then the zone block, SHA-256 over bytes 0..123.
 //   80  u8  flags: 0x01 zone enabled, 0x02 elevation trusted,
 //               0x04 cell inside the map, 0x08 inhibit (output low),
-//               0x10 manual elevation (EL_SOURCE=manual test build)
+//               0x10 manual elevation (EL_SOURCE=manual test build),
+//               0x20 external encoder switchable (EXT_SWITCH=1 bench build),
+//               0x40 external encoder source is the simulator
 //   81  u8  cause (ZoneCause: 0 none, 1 zone, 2 position, 3 outside, 4 tripped)
 //   82  u16 cell column      84  u16 cell row      86  u16 reserved (0)
 //   88  i32 azimuth, mdeg    92  i32 elevation, mdeg
@@ -76,7 +80,7 @@ void BuildXrspV3(const StatusSnapshot &s, uint32_t requestId, const char buildId
 //   100 16 ASCII hex digits: the map hash (first 16 of its SHA-256)
 //   116 i32 azimuth window minimum, mdeg     120 i32 maximum, mdeg
 // A single-axis build answers version 4 too, with the zone block zero
-// except the window.
+// except the window and flags 0x20/0x40.
 void BuildXrspV4(const StatusSnapshot &s, uint32_t requestId, const char buildId[8],
                  const StatusExtras &x, const StatusLimits &lim, uint8_t out[XRSP_V4_SIZE]);
 
@@ -139,6 +143,7 @@ constexpr size_t XSAK_SIGNED_BYTES = 28;    // HMAC over bytes 0..27
 constexpr uint8_t XSET_PROTOCOL_VERSION = 1;
 constexpr uint8_t XSET_PARAM_CROSS_TOL = 1;
 constexpr uint8_t XSET_PARAM_TEST_EL = 2;   // manual elevation target, int32 mdeg
+constexpr uint8_t XSET_PARAM_EXT_SOURCE = 3;  // external encoder source: 0 real, 1 simulator
 constexpr size_t TOL_KEY_SIZE = 32;
 
 struct XsetRequest {
@@ -178,6 +183,7 @@ public:
         Reply,     // reply at once with 'result'
         Forward,   // hand req to the safety core; reply with its result
         ApplyLocal,  // test elevation target (in bounds): core 0 applies and replies
+        ForwardExtSource,  // external encoder source (0/1): the safety core decides
     };
     struct Decision {
         Action      action;
@@ -189,7 +195,7 @@ public:
              uint32_t maxPerWindow = 10,
              uint32_t minUrad = cfg::CROSS_TOL_MIN_URAD, uint32_t maxUrad = cfg::CROSS_TOL_MAX_URAD,
              bool testEl = cfg::EL_SOURCE_MANUAL, int32_t elMinMdeg = cfg::EL_TRAVEL_MIN_MDEG,
-             int32_t elMaxMdeg = cfg::EL_TRAVEL_MAX_MDEG);
+             int32_t elMaxMdeg = cfg::EL_TRAVEL_MAX_MDEG, bool extSwitch = cfg::EXT_SWITCHABLE);
 
     Decision Check(const uint8_t *data, size_t len, uint64_t nowUs);
 
@@ -213,6 +219,7 @@ private:
     uint32_t       m_min, m_max;
     bool           m_testEl;
     int32_t        m_elMin, m_elMax;
+    bool           m_extSwitch;
     uint64_t       m_highest = 0;
     RateWindow     m_rate;
 };

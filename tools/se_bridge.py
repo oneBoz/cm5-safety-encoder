@@ -22,6 +22,11 @@ Serves the operator console on http://127.0.0.1:PORT/ and relays to the board:
                               target; returns the XSAK as JSON with "target_deg".
                               409, sending nothing, unless the latest status has
                               zone flag 0x10 (el_manual)
+  POST /api/ext-source {"source": "sim"|"real"}  bench builds only (make EXT_SWITCH=1):
+                              signed XSET param 3 switching the external encoder;
+                              the board applies it only while tripped. Returns the
+                              XSAK as JSON with "source". 409, sending nothing,
+                              unless the latest status has flag 0x20 (ext_switch)
 
 The bridge holds the key; the browser never sees it. Protections (design D10):
   - binds 127.0.0.1 only;
@@ -130,6 +135,7 @@ class Bridge:
                 s["tol_bounds"] = None
             if s["version"] < 4:
                 s["zone"] = None
+                s["ext_switch"] = None
             s["ok"] = True
             s["board"] = self.board
             self.last_status = (time.monotonic(), s)
@@ -252,6 +258,8 @@ def make_handler(bridge):
                 self.post_tol()
             elif self.path == "/api/test-el":
                 self.post_test_el()
+            elif self.path == "/api/ext-source":
+                self.post_ext_source()
             else:
                 self.send(404, {"error": "not found"})
 
@@ -310,6 +318,39 @@ def make_handler(bridge):
                 with bridge.lock:
                     r = bridge.client.set_test_el(int(round(deg * 1000)))
                 r["target_deg"] = r["value_i32"] / 1000.0
+                self.send(200, r)
+            except sp.ProtocolError as e:
+                self.send(502, {"error": str(e)})
+
+        def post_ext_source(self):
+            # Only a board whose latest status says "switchable" (flag 0x20) gets
+            # the request (spec "Bridge refuses on a normal build"). The board
+            # still decides: only while tripped, and refuses param 3 elsewhere.
+            if bridge.serial_only:
+                self.send(409, {"error": "switching the encoder is not available in serial-only mode"})
+                return
+            last = bridge.last_status
+            if last is None:
+                self.send(409, {"error": "no status from the board yet"})
+                return
+            if not last[1].get("ext_switch"):
+                self.send(409, {"error": "the board is not a switchable bench build"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                if n <= 0 or n > MAX_BODY:
+                    raise ValueError("bad body length")
+                source = json.loads(self.rfile.read(n))["source"]
+                if source not in sp.EXT_SOURCES:
+                    raise ValueError("source must be \"sim\" or \"real\"")
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
+                self.send(400, {"error": f"bad request: {e}"})
+                return
+            try:
+                with bridge.lock:
+                    r = bridge.client.set_ext_source(source)
+                v = r["value_i32"]
+                r["source"] = sp.EXT_SOURCES[v] if v in (0, 1) else None
                 self.send(200, r)
             except sp.ProtocolError as e:
                 self.send(502, {"error": str(e)})

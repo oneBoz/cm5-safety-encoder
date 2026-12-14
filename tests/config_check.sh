@@ -41,6 +41,10 @@ try CROSS_TOL_RAD -DCFG_CROSS_TOL_RAD=0.005
 try TEST_POS -DCFG_TEST_POS=16777216
 try TEST_POS -DCFG_TEST_POS=-1
 try TEST_POS_HYST -DCFG_TEST_POS=100 -DCFG_TEST_POS_HYST=101
+# Switchable external encoder (add-switchable-ext-source): needs the frontend network.
+try "" -DCFG_EXT_SWITCHABLE=1
+try "" -DCFG_EXT_SWITCHABLE=1 -DCFG_BENCH_EXT_ON_FRONTEND
+try SINGLE_NIC -DCFG_EXT_SWITCHABLE=1 -DCFG_SINGLE_NIC=1
 # Zone inhibit (add-az-el-zone-inhibit): one passing zone set-up, one failure per assert.
 try "" -DCFG_ZONE_INHIBIT=1 -DCFG_AZ_ZERO_RAW=100000 -DCFG_EL_ZERO_RAW=1000 -DCFG_EL_SSI_SHARED_CLOCK=1
 try AZ_RATIO -DCFG_AZ_RATIO=0

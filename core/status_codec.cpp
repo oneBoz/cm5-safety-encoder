@@ -148,6 +148,8 @@ void BuildXrspV4(const StatusSnapshot &s, uint32_t requestId, const char buildId
         Put32(&out[96], s.elPosition);
         for (unsigned i = 0; i < 16; i++) out[100 + i] = (uint8_t)s.mapSha16[i];
     }
+    // External encoder source (add-switchable-ext-source): any build kind.
+    out[80] |= (uint8_t)((x.extSwitchable ? 0x20 : 0) | (x.extSwitchable && x.extSim ? 0x40 : 0));
     Put32(&out[116], (uint32_t)lim.azLimitMinMdeg);
     Put32(&out[120], (uint32_t)lim.azLimitMaxMdeg);
     Sha256::Hash(out, XRSP_V4_HASHED_BYTES, &out[XRSP_V4_HASHED_BYTES]);
@@ -266,9 +268,9 @@ bool ParseXsak(const uint8_t *data, size_t len, const uint8_t *key, size_t keyLe
 
 SetGuard::SetGuard(uint32_t bootId, const uint8_t *key, size_t keyLen, uint32_t maxPerWindow,
                    uint32_t minUrad, uint32_t maxUrad, bool testEl, int32_t elMinMdeg,
-                   int32_t elMaxMdeg)
+                   int32_t elMaxMdeg, bool extSwitch)
     : m_bootId(bootId), m_key(key), m_keyLen(keyLen), m_min(minUrad), m_max(maxUrad),
-      m_testEl(testEl), m_elMin(elMinMdeg), m_elMax(elMaxMdeg),
+      m_testEl(testEl), m_elMin(elMinMdeg), m_elMax(elMaxMdeg), m_extSwitch(extSwitch),
       m_rate(maxPerWindow, WINDOW_US) {}
 
 SetGuard::Decision SetGuard::Check(const uint8_t *data, size_t len, uint64_t nowUs) {
@@ -300,6 +302,13 @@ SetGuard::Decision SetGuard::Check(const uint8_t *data, size_t len, uint64_t now
             int32_t mdeg = (int32_t)d.req.valueUrad;   // two's complement
             if (mdeg >= m_elMin && mdeg <= m_elMax) {
                 d.action = Action::ApplyLocal;
+                return d;
+            }
+            d.result = TolResult::OutOfBounds;
+        } else if (d.req.param == XSET_PARAM_EXT_SOURCE && m_extSwitch) {
+            if (d.req.valueUrad <= 1) {
+                d.action = Action::ForwardExtSource;
+                forwarded++;
                 return d;
             }
             d.result = TolResult::OutOfBounds;

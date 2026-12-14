@@ -441,3 +441,69 @@ TEST(xsak_golden_matches_python) {
     CHECK(!g.empty());
     CHECK(HexOf(r, sizeof r) == g);
 }
+
+// ------------------------- add-switchable-ext-source: XSET parameter 3
+
+namespace {
+// A guard as the EXT_SWITCH=1 build makes it.
+SetGuard SwitchGuard() {
+    return SetGuard(kBoot, kKey, 32, 10, se::cfg::CROSS_TOL_MIN_URAD, se::cfg::CROSS_TOL_MAX_URAD,
+                    false, 0, 90000, true);
+}
+void XsetSrc(uint8_t out[se::XSET_SIZE], uint64_t counter, uint32_t v) {
+    Xset(out, counter, v, kBoot, se::XSET_PARAM_EXT_SOURCE);
+}
+} // namespace
+
+TEST(guard_ext_source_forwarded_in_switchable_build) {
+    // Spec "Switch while tripped" (core 0 part): both values go to the safety core.
+    SetGuard g = SwitchGuard();
+    uint8_t m[56];
+    XsetSrc(m, 1, 1);
+    SetGuard::Decision d = g.Check(m, 56, 0);
+    CHECK(d.action == SetGuard::Action::ForwardExtSource);
+    CHECK_EQ(d.req.valueUrad, 1u);
+    CHECK_EQ(g.HighestCounter(), 1u);        // consumed before forwarding
+    CHECK_EQ(g.forwarded, 1u);
+    XsetSrc(m, 2, 0);
+    CHECK(g.Check(m, 56, 200000).action == SetGuard::Action::ForwardExtSource);
+    CHECK_EQ(g.NotApplied(), 0u);
+}
+
+TEST(guard_ext_source_bad_value_replay_signature) {
+    // Spec "Bad value or signature".
+    SetGuard g = SwitchGuard();
+    uint8_t m[56];
+    XsetSrc(m, 1, 2);
+    SetGuard::Decision d = g.Check(m, 56, 0);
+    CHECK(d.action == SetGuard::Action::Reply);
+    CHECK(d.result == TolResult::OutOfBounds);
+    XsetSrc(m, 2, 0xFFFFFFFFu);
+    CHECK(g.Check(m, 56, 200000).result == TolResult::OutOfBounds);
+    XsetSrc(m, 2, 1);                         // replayed counter
+    d = g.Check(m, 56, 400000);
+    CHECK(d.action == SetGuard::Action::Reply);
+    CHECK(d.result == TolResult::Replay);
+    Xset(m, 3, 1, kBoot, se::XSET_PARAM_EXT_SOURCE, kOtherKey);
+    CHECK(g.Check(m, 56, 600000).action == SetGuard::Action::Ignore);
+    CHECK_EQ(g.authFailed, 1u);
+    CHECK_EQ(g.forwarded, 0u);
+}
+
+TEST(guard_ext_source_refused_in_normal_build) {
+    // Spec "Production build refuses the parameter": the default guard (as every
+    // build without EXT_SWITCH=1 makes it) answers bad-parameter.
+    SetGuard g(kBoot, kKey, 32);
+    uint8_t m[56];
+    XsetSrc(m, 1, 1);
+    SetGuard::Decision d = g.Check(m, 56, 0);
+    CHECK(d.action == SetGuard::Action::Reply);
+    CHECK(d.result == TolResult::BadParameter);
+    CHECK_EQ(g.forwarded, 0u);
+    CHECK_EQ(g.HighestCounter(), 1u);
+    // and the manual elevation build too
+    SetGuard m2 = SetGuard(kBoot, kKey, 32, 10, se::cfg::CROSS_TOL_MIN_URAD, se::cfg::CROSS_TOL_MAX_URAD,
+                           true, 0, 90000);
+    XsetSrc(m, 2, 0);
+    CHECK(m2.Check(m, 56, 0).result == TolResult::BadParameter);
+}

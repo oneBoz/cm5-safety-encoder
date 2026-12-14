@@ -399,6 +399,125 @@ class TestElRefusedOnZoneBuildTest(_BoardAndBridge, unittest.TestCase):
         self.assertFalse(any(t.startswith("Test") for t in titles), titles)
 
 
+@unittest.skipUnless(FAKE.exists(), "build with: make -C tests fake-board")
+class ExtSourceBridgeTest(_BoardAndBridge, unittest.TestCase):
+    """add-switchable-ext-source 3.1: POST /api/ext-source against the switchable
+    fake board (make EXT_SWITCH=1 DIAG=extfe on the board: boots on the simulator)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start(15205, 18774, ["--ext-switch", "sim"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stop()
+
+    def board_cmd(self, cmd):
+        self.board.stdin.write(cmd + "\n")
+        self.board.stdin.flush()
+
+    def wait_status(self, pred, timeout=3.0):
+        t0 = time.monotonic()
+        s = None
+        while time.monotonic() - t0 < timeout:
+            s = self.call("GET", "/api/status")[1]
+            if pred(s):
+                return s
+            time.sleep(0.05)
+        self.fail(f"status never matched: {s}")
+
+    def test_switch(self):
+        code, r = self.call("POST", "/api/ext-source", {"source": "real"})
+        self.assertEqual(code, 409, r)                       # no status yet: nothing sent
+        self.assertIn("no status", r["error"])
+        s = self.wait_status(lambda s: s["state"] == "running")
+        self.assertEqual(s["ext_switch"], {"source": "sim"})
+
+        # bad bodies and the usual POST checks
+        self.assertEqual(self.call("POST", "/api/ext-source", {"source": "sim"}, origin=False)[0], 403)
+        for bad in ('{"source": "both"}', '{"src": "sim"}', '{"source": true}', '{"source": 1}', 'nope'):
+            self.assertEqual(self.call("POST", "/api/ext-source", raw=bad)[0], 400, bad)
+
+        # spec "Refused while running"
+        code, r = self.call("POST", "/api/ext-source", {"source": "real"})
+        self.assertEqual(code, 200, r)
+        self.assertEqual((r["result"], r["source"], r["generation"]), ("running", "sim", 0))
+        self.assertEqual(self.call("GET", "/api/status")[1]["state"], "running")
+
+        # trip it (the channels disagree), then switch while tripped
+        self.board_cmd("distance 0.5")
+        self.wait_status(lambda s: s["state"] == "tripped")
+        self.board_cmd("distance 0")
+        code, r = self.call("POST", "/api/ext-source", {"source": "real"})
+        self.assertEqual(code, 200, r)
+        self.assertEqual((r["result"], r["source"], r["generation"]), ("applied", "real", 1))
+        s = self.call("GET", "/api/status")[1]
+        self.assertEqual((s["ext_switch"], s["ext_valid"]), ({"source": "real"}, False))   # reconnecting
+        self.wait_status(lambda s: s["ext_valid"])
+
+        # spec "New endpoint absent": switched to an endpoint that never answers
+        self.board_cmd("absent sim")
+        code, r = self.call("POST", "/api/ext-source", {"source": "sim"})
+        self.assertEqual((r["result"], r["source"], r["generation"]), ("applied", "sim", 2))
+        time.sleep(0.5)
+        s = self.call("GET", "/api/status")[1]
+        self.assertEqual((s["state"], s["ext_valid"]), ("tripped", False))
+        sys.path.insert(0, str(REPO / "tools"))
+        import se_events
+        time.sleep(1.1)                                     # the next once-a-second STATUS line
+        st = se_events.read_serial_status(self.log)         # the reason is only in the serial log
+        self.assertEqual((st["ext_invalid"], st["ext_switch"]), ("ext-disconnected", {"source": "sim"}))
+        self.board_cmd("ack")
+        time.sleep(0.3)
+        self.assertEqual(self.call("GET", "/api/status")[1]["state"], "tripped")
+        # back to the real encoder; then the ack is accepted
+        code, r = self.call("POST", "/api/ext-source", {"source": "real"})
+        self.assertEqual((r["result"], r["generation"]), ("applied", 3))
+        self.wait_status(lambda s: s["ext_valid"])
+        self.board_cmd("ack")
+        self.wait_status(lambda s: s["state"] == "running")
+
+        # the events list shows the build line, the switches and the refusal
+        t0 = time.monotonic()
+        titles = []
+        while time.monotonic() - t0 < 2.0:
+            titles = [e["title"] for e in self.call("GET", "/api/events")[1]["events"]]
+            if titles.count("External encoder switched to the real encoder") == 2:
+                break
+            time.sleep(0.1)
+        self.assertIn("Bench build: external encoder switchable", titles)
+        self.assertIn("Encoder switch refused: running", titles)
+        self.assertIn("External encoder switched to the simulator", titles)
+        self.assertEqual(titles.count("External encoder switched to the real encoder"), 2, titles)
+
+
+@unittest.skipUnless(FAKE.exists(), "build with: make -C tests fake-board")
+class ExtSourceRefusedOnNormalBuildTest(_BoardAndBridge, unittest.TestCase):
+    """add-switchable-ext-source 3.1, spec "Bridge refuses on a normal build"."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start(15206, 18775, [])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stop()
+
+    def test_409_and_nothing_sent(self):
+        code, s = self.call("GET", "/api/status")
+        self.assertEqual(code, 200, s)
+        self.assertIsNone(s["ext_switch"])
+        before = s["set_not_applied"]
+        code, r = self.call("POST", "/api/ext-source", {"source": "sim"})
+        self.assertEqual(code, 409, r)
+        self.assertIn("not a switchable", r["error"])
+        self.assertEqual(self.call("GET", "/api/status")[1]["set_not_applied"], before)   # nothing arrived
+        # spec "Production build refuses the parameter": sent straight to the board
+        sp, client = self.board_client()
+        self.assertEqual(client.set_ext_source("sim")["result"], "bad-parameter")
+        self.assertEqual(self.call("GET", "/api/status")[1]["set_not_applied"], before + 1)
+
+
 class LinkDownTest(unittest.TestCase):
     """Board powered off: the Mac's link drops and sendto raises OSError."""
 
@@ -552,6 +671,18 @@ class SerialStatusParseTest(unittest.TestCase):
         self.assertFalse(self.parse(SERIAL_HEAD + line + "\n")["zone"]["el_manual"])
         self.assertIsNone(self.parse(SERIAL_HEAD + line + " el_src=bogus\n"))   # unknown tail: not parsed
 
+    def test_status_ext_src(self):
+        """add-switchable-ext-source 3.1: ext_src= ends a switchable build's STATUS line."""
+        self.assertEqual(self.parse(SERIAL_HEAD + status_line(1.0).rstrip("\n") + " ext_src=sim\n")["ext_switch"],
+                         {"source": "sim"})
+        zline = status_line(2.0, running=True).rstrip("\n") + (
+            " az=+0.0 el=+30.0 cell=300,30 inhibit=0 cause=none map=799f9bdd394345e5 el_src=manual ext_src=real\n")
+        s = self.parse(SERIAL_HEAD + zline)
+        self.assertEqual(s["ext_switch"], {"source": "real"})
+        self.assertTrue(s["zone"]["el_manual"])
+        self.assertIsNone(self.parse(SERIAL_HEAD + status_line(1.0))["ext_switch"])          # normal build
+        self.assertIsNone(self.parse(SERIAL_HEAD + status_line(1.0).rstrip("\n") + " ext_src=both\n"))
+
     def test_running_line_with_yaw(self):
         s = self.parse(SERIAL_HEAD + status_line(2.0, running=True))
         self.assertEqual((s["state"], s["reason"], s["ext_valid"]), ("running", "none", True))
@@ -607,6 +738,9 @@ class SerialOnlyBridgeTest(unittest.TestCase):
                 self.assertIn("Position above 2048", [e["title"] for e in ev["events"]])
                 code, r = call("POST", "/api/tol", json.dumps({"value": 0.05}))
                 self.assertEqual(code, 409, r)
+                code, r = call("POST", "/api/ext-source", json.dumps({"source": "sim"}))   # switch: same
+                self.assertEqual(code, 409, r)
+                self.assertIn("serial-only", r["error"])
                 for t in (2.0, 3.0):                       # new lines keep it fresh
                     time.sleep(1.0)
                     with open(log, "a") as f:

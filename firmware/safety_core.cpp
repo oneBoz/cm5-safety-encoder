@@ -30,6 +30,7 @@ void SafetyCore::Run() {
         uint64_t now = WaitNextTick();
         MonitorInputs in = ReadInputs(now);
         ApplyTolRequest();
+        ApplyExtSourceRequest();
         MonitorOutputs out = m_monitor.Step(in);
         DriveOutputs(&out);
         Publish(&out, now);
@@ -95,6 +96,20 @@ void SafetyCore::ReadFrames(MonitorInputs *in) {
 void SafetyCore::ApplyTolRequest() {
     m_tol.Step(g_Shared.tolRequest, g_Shared.tolResult,
                [this](uint32_t urad) { return m_monitor.SetTolerance(urad); });
+}
+
+// External encoder source (add-switchable-ext-source, design D3): decided here
+// against the latched state, before Step, so an applied switch makes this
+// very cycle's channel invalid (the subscriber still publishes the old
+// generation). The subscriber learns the new source from extSelect.
+void SafetyCore::ApplyExtSourceRequest() {
+#if CFG_EXT_SWITCHABLE
+    m_extSrc.Step(g_Shared.extSrcRequest, g_Shared.extSrcResult, [this](uint32_t v) {
+        ExtSourceChange c = m_monitor.SetExtSource(v > 0xFF ? 0xFF : (uint8_t)v);
+        if (c.result == TolResult::Applied) g_Shared.extSelect.Write(ExtSelectBox{c.source, c.generation});
+        return c;
+    });
+#endif
 }
 
 // Write, read back, write again (low if the readback tripped).

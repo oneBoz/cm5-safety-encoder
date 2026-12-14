@@ -29,8 +29,10 @@ size_t FormatZoneMapLine(const ZoneMap *m, bool hashOk, char *buf, size_t cap);
 //   "[    5.000000] STATUS running pos=150000 yaw=+0.500000 pitch=+0.100000
 //    ssi_bad=0 ext_rej=0 cyc_max=42us"
 // A manual-elevation build (elManual) appends " el_src=manual" to the zone tail.
+// A switchable build (extSwitchable) appends " ext_src=sim" or " ext_src=real"
+// (from s.extSim) at the very end.
 size_t FormatStatus(const StatusSnapshot &s, uint64_t nowUs, char *buf, size_t cap,
-                    bool elManual = cfg::EL_SOURCE_MANUAL);
+                    bool elManual = cfg::EL_SOURCE_MANUAL, bool extSwitchable = cfg::EXT_SWITCHABLE);
 
 // Log line for a tolerance set request that passed authentication, e.g.
 //   "[   12.345678] TOL 0.100000 -> 0.050000 rad (gen 1) from 192.168.2.44"
@@ -46,6 +48,16 @@ size_t FormatTestBuildLine(int32_t startMdeg, int32_t slewMdegPerMs, char *buf, 
 //   "[   12.345678] TESTEL request +95.000 from 192.168.2.44 not applied: out-of-bounds (target +30.000)"
 size_t FormatTestEl(uint64_t timeUs, TolResult r, int32_t requestedMdeg, int32_t targetMdeg,
                     uint32_t generation, const uint8_t ip[4], char *buf, size_t cap);
+
+// Switchable external encoder (add-switchable-ext-source). Boot warning:
+//   "BENCH BUILD: external encoder switchable (boot source sim)"
+size_t FormatExtSwitchBootLine(uint8_t bootSource, char *buf, size_t cap);
+// A source request that passed authentication, e.g.
+//   "[   12.345678] EXTSRC source=sim gen=1 from 192.168.2.44"
+//   "[   12.345678] EXTSRC refused: running source=real from 192.168.2.44"
+//   "[   12.345678] EXTSRC refused: out-of-bounds source=real from 192.168.2.44"
+size_t FormatExtSource(uint64_t timeUs, TolResult r, uint8_t source, uint32_t generation,
+                       const uint8_t ip[4], char *buf, size_t cap);
 
 } // namespace se
 

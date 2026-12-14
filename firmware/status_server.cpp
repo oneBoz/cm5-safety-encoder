@@ -54,6 +54,12 @@ void StatusServerTask::HandleSet(CSocket &sock, const uint8_t *req, size_t len, 
         return;
     }
 
+#if CFG_EXT_SWITCHABLE
+    if (d.req.param == XSET_PARAM_EXT_SOURCE) {
+        HandleExtSource(sock, d, from, port, ip, snap);
+        return;
+    }
+#endif
 #if CFG_EL_SOURCE_MANUAL
     if (d.req.param == XSET_PARAM_TEST_EL) {
         HandleTestEl(sock, d, from, port, ip, snap);
@@ -75,6 +81,39 @@ void StatusServerTask::HandleSet(CSocket &sock, const uint8_t *req, size_t len, 
     FormatTolChange((uint64_t)snap.uptimeMs * 1000, d.req.valueUrad, c, ip, line, sizeof line);
     CLogger::Get()->Write("safety", c.result == TolResult::Applied ? LogNotice : LogWarning, "%s", line);
 }
+
+#if CFG_EXT_SWITCHABLE
+// External encoder source (add-switchable-ext-source, design D2/D3): core 1
+// decides (only while tripped); core 0 forwards, waits up to 5 ms and replies.
+// The XSAK carries the source in force (0 real, 1 sim) and the switch count.
+void StatusServerTask::HandleExtSource(CSocket &sock, const SetGuard::Decision &d, const CIPAddress &from,
+                                       u16 port, const uint8_t ip[4], const StatusSnapshot &snap) {
+    ExtSourceChange c{d.result, snap.extSim ? cfg::EXT_SOURCE_SIM : cfg::EXT_SOURCE_REAL, m_extGen};
+    if (d.action == SetGuard::Action::ForwardExtSource) {
+        uint32_t seq = m_extSrcRequester.Post(g_Shared.extSrcRequest, d.req.valueUrad);
+        bool answered = false;
+        for (unsigned waited = 0; waited <= RESULT_WAIT_US && !answered; waited += RESULT_POLL_US) {
+            answered = TolRequester::Poll(g_Shared.extSrcResult, seq, &c);
+            if (!answered) CScheduler::Get()->usSleep(RESULT_POLL_US);
+        }
+        if (!answered) {
+            m_setTimeouts++;
+            c.result = TolResult::Timeout;
+        } else {
+            m_extGen = c.generation;
+        }
+        m_guard.CountResult(c.result);
+    }
+    uint8_t ack[XSAK_SIZE];
+    BuildXsak(XsakReply{c.result, m_guard.BootId(), d.req.counter, c.source, c.generation}, kTolKey,
+              sizeof kTolKey, ack);
+    sock.SendTo(ack, sizeof ack, 0, from, port);
+
+    char line[160];
+    FormatExtSource((uint64_t)snap.uptimeMs * 1000, c.result, c.source, c.generation, ip, line, sizeof line);
+    CLogger::Get()->Write("safety", c.result == TolResult::Applied ? LogNotice : LogWarning, "%s", line);
+}
+#endif
 
 #if CFG_EL_SOURCE_MANUAL
 // Manual elevation target (design D3): no core-1 apply rule, so core 0 applies
@@ -128,7 +167,8 @@ void StatusServerTask::Run() {
             HandleSet(sock, req, (size_t)n, from, port, box.s);
             continue;
         }
-        StatusExtras extras{m_guard.BootId(), m_guard.NotApplied(), cfg::EL_SOURCE_MANUAL};
+        StatusExtras extras{m_guard.BootId(), m_guard.NotApplied(), cfg::EL_SOURCE_MANUAL,
+                            cfg::EXT_SWITCHABLE, box.s.extSim};
         size_t len = m_responder.Handle(req, (size_t)n, box.s, cfg::BUILD_ID, extras,
                                         CTimer::GetClockTicks64(), rsp);
         if (len) sock.SendTo(rsp, (unsigned)len, 0, from, port);

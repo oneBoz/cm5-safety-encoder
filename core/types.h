@@ -68,6 +68,7 @@ struct StatusSnapshot {
     bool       ssiTrusted;
     uint32_t   ssiPosition;      // last trusted position (held while untrusted)
     bool       extValid;
+    bool       extSim;           // external encoder source is the simulator (EXT_SWITCH=1)
     ExtInvalid extInvalid;
     double     yaw;              // last accepted, rad
     double     pitch;            // last accepted, rad

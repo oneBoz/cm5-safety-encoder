@@ -118,6 +118,27 @@ class EventsTest(unittest.TestCase):
         ])
         self.assertEqual(r["cycle"], {"cyc_max_us": 40, "gap_max_us": 1000})   # STATUS still read
 
+    def test_ext_source_events(self):
+        """add-switchable-ext-source 3.1: the BENCH BUILD line (kernel, after the
+        boot id) and the EXTSRC lines, as the firmware writes them."""
+        self.write("00:00:00.96 kernel: boot id 257EF03A (4 hardware random words, 9 samples)\n"
+                   "00:00:00.97 kernel: BENCH BUILD: external encoder switchable (boot source sim)\n"
+                   "00:00:01.00 safety: [    0.100000] EXTSRC refused: running source=sim from 192.168.2.44\n"
+                   "00:00:01.10 safety: [    0.200000] EXTSRC source=real gen=1 from 192.168.2.44\n"
+                   "00:00:01.20 safety: [    0.300000] EXTSRC refused: out-of-bounds source=real from 192.168.2.44\n"
+                   "00:00:01.30 safety: [    0.400000] EXTSRC source=sim gen=2 from 192.168.2.44\n")
+        r = ev.read_events(BOOT, board_uptime_ms=1000, path=self.path)
+        self.assertEqual(r["source"], "ok")
+        got = [(e["kind"], e["title"], e["detail"], e["board_s"]) for e in reversed(r["events"])]
+        self.assertEqual(got, [
+            ("ext-switch-build", "Bench build: external encoder switchable", "boot source: simulator", 0.0),
+            ("ext-source-refused", "Encoder switch refused: running", "stays on the simulator · from 192.168.2.44", 0.1),
+            ("ext-source", "External encoder switched to the real encoder", "switch 1 · from 192.168.2.44", 0.2),
+            ("ext-source-refused", "Encoder switch refused: out-of-bounds",
+             "stays on the real encoder · from 192.168.2.44", 0.3),
+            ("ext-source", "External encoder switched to the simulator", "switch 2 · from 192.168.2.44", 0.4),
+        ])
+
     def test_test_build_belongs_to_its_boot(self):
         """A TEST BUILD line before one boot does not mark the next boot."""
         self.write("00:00:00.91 kernel: TEST BUILD: elevation is manual (start +45.000 deg, slew 30.000 deg/s)\n"

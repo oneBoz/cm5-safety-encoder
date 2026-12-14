@@ -93,7 +93,24 @@ class XsetAgainstCpp(unittest.TestCase):
         self.assertTrue(out.stdout.startswith("FAIL"))
 
 
+    @unittest.skipUnless(HARNESS.exists(), "build with: make -C tests pytools")
+    def test_cpp_parser_accepts_ext_source(self):
+        # add-switchable-ext-source: parameter 3 carries 0 (real) or 1 (simulator).
+        for source, v in (("real", 0), ("sim", 1)):
+            m = sp.encode_xset(TEST_KEY, 7, 10 + v, sp.EXT_SOURCES.index(source), sp.PARAM_EXT_SOURCE)
+            out = subprocess.run([str(HARNESS), TEST_KEY.hex(), m.hex()], capture_output=True, text=True)
+            self.assertEqual(out.stdout.split(), ["OK", "3", "7", str(10 + v), str(v)])
+
+
 class Misc(unittest.TestCase):
+    def test_ext_switch_flags(self):
+        # add-switchable-ext-source: v4 flags 0x20/0x40 in any build kind.
+        self.assertIsNone(sp.decode_ext_switch(0x0f))
+        self.assertIsNone(sp.decode_ext_switch(0x40))          # 0x40 alone means nothing
+        self.assertEqual(sp.decode_ext_switch(0x20), {"source": "real"})
+        self.assertEqual(sp.decode_ext_switch(0x6f), {"source": "sim"})
+        self.assertIsNone(sp.decode_zone_block(sp.XRSP_V4_ZONE.pack(0x60, 0, 0, 0, 0, 0, 0, 0, b"0" * 16, 0, 0)))
+
     def test_test_el_xsak_value_and_zone_flag(self):
         # add-manual-elevation-test-input: the XSAK value is the signed target; flag 0x10.
         import hashlib, hmac

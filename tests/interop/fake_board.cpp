@@ -26,6 +26,13 @@
 // `make ZONE=1 EL_SOURCE=manual` build: elevation comes from core/manual_el,
 // set by signed XSET parameter 2; flag 0x10, el_src=manual and the TEST BUILD
 // and TESTEL lines as the firmware writes them. `el DEG` is then ignored.
+// --ext-switch sim|real (add-switchable-ext-source) acts as an `EXT_SWITCH=1`
+// build booting on that source: XSET parameter 3 switches it while tripped
+// (decided on the safety thread, as on core 1), flag 0x20/0x40, ext_src= on
+// STATUS lines, the BENCH BUILD and EXTSRC lines. After a switch the channel
+// is disconnected for 200 ms (the reconnect), then valid on the new source.
+// Extra stdin command:
+//   absent sim|real|none   that endpoint never answers (stays ext-disconnected)
 // Safety-cycle time is virtual (exactly 1 ms per cycle, paced by the wall
 // clock), so the Mac's scheduler cannot cause overrun trips. Log lines match
 // the firmware's.
@@ -90,6 +97,9 @@ struct Shared {
     std::atomic<double> azTarget{0.0}, elTarget{0.0};   // --zone: pointing, deg
     std::atomic<bool> elBad{false};
     se::SeqlockMailbox<se::TestElBox> testElTarget;     // --el-source manual
+    se::SeqlockMailbox<se::TolRequestBox> extSrcRequest;  // --ext-switch
+    se::SeqlockMailbox<se::ExtSrcResultBox> extSrcResult;
+    std::atomic<int> absent{-1};                          // endpoint that never answers
 };
 
 // --zone: raw encoder count for an angle, with the core/config.h calibration.
@@ -98,15 +108,20 @@ uint32_t RawAt(double deg, int64_t zero, int64_t ratio) {
     return (uint32_t)(int64_t)(c < 0 ? c - 0.5 : c + 0.5);
 }
 
-void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, bool zone, bool manualEl) {
+void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, bool zone, bool manualEl,
+                int extSwitch) {
     se::MonitorParams mp;
     mp.limits = limits;
+    if (extSwitch >= 0) mp.extBootSource = (uint8_t)extSwitch;
     mp.zoneEnabled = zone;
     if (zone) mp.zoneMap = &se::zonemap::Map();
     se::Monitor mon(mp);
     double az = sh.azTarget.load(), el = sh.elTarget.load();
     const double SLEW = 0.05;     // deg per 1 ms cycle: 50 deg/s
     se::TolApplier tol;
+    se::TolApplier extSrc;
+    uint32_t subGen = 0;            // generation the simulated subscriber publishes
+    uint64_t reconnectAt = 0;       // after a switch: when the new connection is up
     se::ManualElSource manual;
     uint32_t manualGen = 0;
     uint32_t cycles = 0;
@@ -151,6 +166,18 @@ void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, 
             in.ext.pitch = se::SsiAngle(elRaw);
         }
         in.ext.accepted = ++accepted;
+        if (extSwitch >= 0) {        // as zmq_sub following extSelect, with a 200 ms reconnect
+            if (subGen != mon.ExtGeneration() && reconnectAt == 0) reconnectAt = now + 200000;
+            if (reconnectAt != 0 && now >= reconnectAt) {
+                subGen = mon.ExtGeneration();
+                reconnectAt = 0;
+            }
+            in.ext.gen = subGen;
+            if (reconnectAt != 0 || sh.absent.load() == (int)mon.ExtSource()) {
+                in.ext.connected = false;
+                in.ext.hasSample = false;
+            }
+        }
         uint32_t ack = sh.ackRequests.load();
         in.ackRequest = ack != lastAck;
         lastAck = ack;
@@ -161,6 +188,10 @@ void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, 
         in.heartbeat = ++heartbeat;
 
         tol.Step(sh.tolRequest, sh.tolResult, [&mon](uint32_t urad) { return mon.SetTolerance(urad); });
+        if (extSwitch >= 0) {
+            extSrc.Step(sh.extSrcRequest, sh.extSrcResult,
+                        [&mon](uint32_t v) { return mon.SetExtSource(v > 0xFF ? 0xFF : (uint8_t)v); });
+        }
         se::MonitorOutputs out = mon.Step(in);
         if (zone) mon.CheckOutputs(out.relay, out.inhibitHigh, &out);   // ideal outputs
         else mon.CheckOutput(out.relay, &out);     // ideal relay: readback = command
@@ -172,7 +203,8 @@ void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, 
             Log(buf);
         }
         if (++cycles % 1000 == 0) {           // once per second, like the firmware
-            se::FormatStatus(out.snapshot, (uint64_t)out.snapshot.uptimeMs * 1000, buf, sizeof buf, manualEl);
+            se::FormatStatus(out.snapshot, (uint64_t)out.snapshot.uptimeMs * 1000, buf, sizeof buf, manualEl,
+                             extSwitch >= 0);
             Log(buf);
         }
     }
@@ -197,6 +229,7 @@ int main(int argc, char **argv) {
     se::LimitParams limits;
     const char *logPath = nullptr;
     bool zone = false, manualEl = false;
+    int extSwitch = -1;                    // --ext-switch: boot source (0 real, 1 sim)
     double az0 = 0.0, el0 = 0.0;
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string a = argv[i];
@@ -224,6 +257,14 @@ int main(int argc, char **argv) {
                 return 2;
             }
             manualEl = true;
+        }
+        else if (a == "--ext-switch") {
+            std::string v = argv[i + 1];
+            if (v != "sim" && v != "real") {
+                std::fprintf(stderr, "--ext-switch must be 'sim' or 'real'\n");
+                return 2;
+            }
+            extSwitch = v == "sim" ? se::cfg::EXT_SOURCE_SIM : se::cfg::EXT_SOURCE_REAL;
         }
         else { std::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
@@ -263,12 +304,16 @@ int main(int argc, char **argv) {
     }
     std::snprintf(line, sizeof line, "boot id %08X (fake board, 0 hardware random words, 0 samples)", bootId);
     LogFrom("kernel", line);
+    if (extSwitch >= 0) {   // the firmware logs it when it creates the tasks, after the boot id
+        se::FormatExtSwitchBootLine((uint8_t)extSwitch, line, sizeof line);
+        LogFrom("kernel", line);
+    }
 
     static Shared sh;
     sh.distance = distance;
     sh.azTarget = az0;
     sh.elTarget = el0;
-    std::thread safety(SafetyLoop, std::ref(sh), running, pos, limits, zone, manualEl);
+    std::thread safety(SafetyLoop, std::ref(sh), running, pos, limits, zone, manualEl, extSwitch);
     std::thread input([] {
         std::string cmd;
         while (std::cin >> cmd) {
@@ -277,6 +322,11 @@ int main(int argc, char **argv) {
             else if (cmd == "az") { double d; std::cin >> d; sh.azTarget = d; }
             else if (cmd == "el") { double d; std::cin >> d; sh.elTarget = d; }
             else if (cmd == "elbad") { int b; std::cin >> b; sh.elBad = b != 0; }
+            else if (cmd == "absent") {
+                std::string v;
+                std::cin >> v;
+                sh.absent = v == "sim" ? 1 : v == "real" ? 0 : -1;
+            }
             else if (cmd == "stop") sh.answering = false;
             else if (cmd == "start") sh.answering = true;
             else if (cmd == "quit") break;
@@ -298,6 +348,10 @@ int main(int argc, char **argv) {
     std::snprintf(line, sizeof line, "fake_board: UDP 127.0.0.1:%d, boot id %08X, mode %s, distance %.6f%s",
                   port, bootId, running ? "running" : "tripped", distance,
                   manualEl ? ", zone, manual el" : zone ? ", zone" : "");
+    if (extSwitch >= 0) {
+        size_t l = std::strlen(line);
+        std::snprintf(line + l, sizeof line - l, ", ext switch (boot %s)", extSwitch ? "sim" : "real");
+    }
     {   // banner on stdout only (tests wait for it), not in the serial log
         std::lock_guard<std::mutex> lk(g_logMutex);
         std::printf("%s\n", line);
@@ -309,7 +363,10 @@ int main(int argc, char **argv) {
     statusLimits.limitMax = (uint32_t)limits.limitMax;
     se::StatusResponder responder(100, statusLimits);
     auto lastDiag = std::chrono::steady_clock::now();
-    se::SetGuard guard(bootId, key, 32, 10, se::cfg::CROSS_TOL_MIN_URAD, se::cfg::CROSS_TOL_MAX_URAD, manualEl);
+    se::SetGuard guard(bootId, key, 32, 10, se::cfg::CROSS_TOL_MIN_URAD, se::cfg::CROSS_TOL_MAX_URAD, manualEl,
+                       se::cfg::EL_TRAVEL_MIN_MDEG, se::cfg::EL_TRAVEL_MAX_MDEG, extSwitch >= 0);
+    se::TolRequester extRequester;
+    uint32_t extGen = 0;
     int32_t testElMdeg = se::cfg::EL_MANUAL_START_MDEG;
     uint32_t testElGen = 0;
     se::TolRequester requester;
@@ -362,6 +419,28 @@ int main(int argc, char **argv) {
                 Log(line);
                 continue;
             }
+            if (extSwitch >= 0 && d.req.param == se::XSET_PARAM_EXT_SOURCE) {   // as HandleExtSource
+                se::ExtSourceChange c{d.result, snap.extSim ? se::cfg::EXT_SOURCE_SIM : se::cfg::EXT_SOURCE_REAL,
+                                      extGen};
+                if (d.action == se::SetGuard::Action::ForwardExtSource) {
+                    uint32_t seq = extRequester.Post(sh.extSrcRequest, d.req.valueUrad);
+                    bool answered = false;
+                    for (int w = 0; w <= 50 && !answered; w++) {
+                        answered = se::TolRequester::Poll(sh.extSrcResult, seq, &c);
+                        if (!answered) std::this_thread::sleep_for(std::chrono::microseconds(100));
+                    }
+                    if (!answered) c.result = se::TolResult::Timeout;
+                    else extGen = c.generation;
+                    guard.CountResult(c.result);
+                }
+                uint8_t ack[se::XSAK_SIZE];
+                se::BuildXsak(se::XsakReply{c.result, bootId, d.req.counter, c.source, c.generation}, key, 32, ack);
+                sendto(s, ack, sizeof ack, 0, (sockaddr *)&from, fl);
+                se::FormatExtSource((uint64_t)snap.uptimeMs * 1000, c.result, c.source, c.generation, ip, line,
+                                    sizeof line);
+                Log(line);
+                continue;
+            }
             se::TolChange c{d.result, snap.activeTolUrad, snap.activeTolUrad, snap.tolGeneration};
             if (d.action == se::SetGuard::Action::Forward) {
                 uint32_t seq = requester.Post(sh.tolRequest, d.req.valueUrad);
@@ -381,7 +460,8 @@ int main(int argc, char **argv) {
             Log(line);
             continue;
         }
-        size_t len = responder.Handle(req, (size_t)n, snap, build, se::StatusExtras{bootId, guard.NotApplied(), manualEl},
+        size_t len = responder.Handle(req, (size_t)n, snap, build, se::StatusExtras{bootId, guard.NotApplied(), manualEl,
+                                                                                extSwitch >= 0, snap.extSim},
                                       nowUs(), rsp);
         if (len) sendto(s, rsp, len, 0, (sockaddr *)&from, fl);
     }

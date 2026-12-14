@@ -401,6 +401,63 @@ def drag_handle_checks(c, outdir, tmpdir, key):
         stop_pair(board, bridge)
 
 
+def ext_switch_checks(c, outdir, tmpdir, key):
+    """add-switchable-ext-source 3.2: the Simulator | Real encoder switch on a
+    switchable fake board (make EXT_SWITCH=1 DIAG=extfe: boots on the simulator)."""
+    board, bridge, url, log = start_pair(tmpdir, key, BOARD_PORT + 4, HTTP_PORT + 4, ["--ext-switch", "sim"], "extsw")
+
+    def board_cmd(cmd):
+        board.stdin.write(cmd + "\n")
+        board.stdin.flush()
+
+    pressed = lambda: c.js("[document.getElementById('extsim').getAttribute('aria-pressed'),"
+                           "document.getElementById('extreal').getAttribute('aria-pressed')]")
+    disabled = lambda: c.js("[document.getElementById('extsim').disabled, document.getElementById('extreal').disabled]")
+    try:
+        c.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+        c.call("Page.navigate", url=url)
+        c.wait_for("!document.getElementById('extsw').hidden && document.getElementById('stitle').textContent==='Running'", 5)
+        time.sleep(0.3)
+        check("ext switch: shown with the simulator selected", visible(c, "extsw") and pressed() == ["true", "false"],
+              str(pressed()))
+        check("ext switch: BENCH: simulator badge shown", visible(c, "exttest") and "BENCH: simulator" in c.text("exttest"))
+        check("ext switch: disabled while running, says why", disabled() == [True, True]
+              and c.text("exthint") == "Switch only while tripped", f"{disabled()} {c.text('exthint')}")
+        small = c.js("""['extsim','extreal'].map(i=>{var r=document.getElementById(i).getBoundingClientRect();return [i,r.width,r.height]})
+                        .filter(x=>x[1]<44||x[2]<44)""")
+        check("ext switch: both buttons >= 44 x 44 px", not small, str(small))
+        n0 = Path(log).read_text(errors="replace").count("EXTSRC")
+        c.js("document.getElementById('extreal').click()")
+        time.sleep(0.4)
+        check("ext switch: a click while running sends nothing", Path(log).read_text(errors="replace").count("EXTSRC") == n0)
+
+        board_cmd("distance 0.5")                         # trip: the channels disagree
+        c.wait_for("document.getElementById('stitle').textContent!=='Running'", 5)
+        board_cmd("distance 0")
+        c.wait_for("!document.getElementById('extreal').disabled", 3)
+        check("ext switch: enabled while tripped", disabled() == [False, False], f"{disabled()} {c.text('exthint')}")
+        c.js("document.getElementById('extres').textContent=''")
+        c.js("document.getElementById('extreal').click()")
+        dt = c.wait_for("/^applied/.test(document.getElementById('extres').textContent)", 2)
+        check("ext switch: switch to the real encoder applied within 1 s", dt is not None and dt <= 1.0,
+              f"{dt and round(dt, 2)} s: {c.text('extres')}")
+        dt = c.wait_for("document.getElementById('extreal').getAttribute('aria-pressed')==='true'", 2)
+        check("ext switch: shows Real encoder from the board's status, badge gone",
+              dt is not None and not visible(c, "exttest"), str(pressed()))
+        dt = c.wait_for("/External encoder switched to the real encoder/.test(document.getElementById('events').textContent)", 2.5)
+        check("ext switch: events list the switch", dt is not None, c.text("events")[:120])
+        c.shot(outdir / "console-ext-switch-light.png")
+        c.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
+        c.js("document.getElementById('extsim').click()")
+        c.wait_for("document.getElementById('extsim').getAttribute('aria-pressed')==='true'", 3)
+        time.sleep(0.3)
+        c.js("document.getElementById('extsw').scrollIntoView({block:'center'})")
+        c.shot(outdir / "console-ext-switch-dark.png")
+        c.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+    finally:
+        stop_pair(board, bridge)
+
+
 def plain_zone_checks(c, outdir, tmpdir, key):
     """add-manual-elevation-test-input 5.2, spec "Control hidden on a normal
     build": a plain zone board shows no badge and no control."""
@@ -412,6 +469,7 @@ def plain_zone_checks(c, outdir, tmpdir, key):
         check("zone build: zone panel shown", visible(c, "zmap"))
         check("zone build: no badge, no control", not visible(c, "ztest") and not visible(c, "elform")
               and not visible(c, "elres") and "TEST" not in c.js("document.body.innerText"))
+        check("zone build: no encoder switch, no BENCH badge", not visible(c, "extsw") and not visible(c, "exttest"))
         check("zone build: no drag handle", c.js("document.getElementById('zh').getAttribute('visibility')") == "hidden")
         check("zone build: map not clickable", "settable" not in (c.js("document.getElementById('zmap').getAttribute('class')") or ""))
         code = c.js("""fetch('/api/test-el',{method:'POST',headers:{'X-SE-Token':location.hash.slice(1),
@@ -576,6 +634,7 @@ def main(outdir):
         # ---------------------------------------------------------- manual elevation (test build)
         manual_el_checks(c, outdir, tmp.name, key)
         drag_handle_checks(c, outdir, tmp.name, key)
+        ext_switch_checks(c, outdir, tmp.name, key)
         plain_zone_checks(c, outdir, tmp.name, key)
     finally:
         chrome.terminate()

@@ -4,6 +4,9 @@
 //   tolRequest  core 0 -> core 1   {seq, value}; one slot, the latest wins
 //   tolResult   core 1 -> core 0   {seq, TolChange} for the last applied seq
 //
+// The external encoder source request (add-switchable-ext-source, design D3)
+// uses the same two-slot pattern with ExtSourceChange as the result.
+//
 // Core 1 polls the request slot at the start of every cycle, before Step, and
 // handles each new seq exactly once. Core 0 posts one request, then polls the
 // result slot for that seq (at most 5 ms in the firmware). Each slot has a
@@ -23,10 +26,13 @@ struct TolRequestBox {
     uint32_t valueUrad;
 };
 
-struct TolResultBox {
-    uint32_t  seq;
-    TolChange change;
+template <typename Change>
+struct ResultBox {
+    uint32_t seq;
+    Change   change;
 };
+using TolResultBox = ResultBox<TolChange>;
+using ExtSrcResultBox = ResultBox<ExtSourceChange>;
 
 // Core 0 side.
 class TolRequester {
@@ -37,8 +43,9 @@ public:
         return m_seq;
     }
     // True (and *c filled) once core 1 has answered request 'seq'.
-    static bool Poll(const SeqlockMailbox<TolResultBox> &box, uint32_t seq, TolChange *c) {
-        TolResultBox r;
+    template <typename Change>
+    static bool Poll(const SeqlockMailbox<ResultBox<Change>> &box, uint32_t seq, Change *c) {
+        ResultBox<Change> r;
         if (!box.Read(&r, 4) || r.seq != seq) return false;
         *c = r.change;
         return true;
@@ -48,16 +55,17 @@ private:
     uint32_t m_seq = 0;
 };
 
-// Core 1 side. apply(valueUrad) -> TolChange is Monitor::SetTolerance.
+// Core 1 side. apply(valueUrad) -> TolChange is Monitor::SetTolerance
+// (or -> ExtSourceChange, Monitor::SetExtSource).
 class TolApplier {
 public:
-    template <typename Apply>
-    bool Step(const SeqlockMailbox<TolRequestBox> &req, SeqlockMailbox<TolResultBox> &res, Apply apply) {
+    template <typename Change, typename Apply>
+    bool Step(const SeqlockMailbox<TolRequestBox> &req, SeqlockMailbox<ResultBox<Change>> &res, Apply apply) {
         TolRequestBox r;
         if (!req.Read(&r, 4)) return false;   // mid-write: try again next cycle
         if (r.seq == 0 || r.seq == m_last) return false;
         m_last = r.seq;
-        res.Write(TolResultBox{r.seq, apply(r.valueUrad)});
+        res.Write(ResultBox<Change>{r.seq, apply(r.valueUrad)});
         return true;
     }
 

@@ -45,6 +45,9 @@ struct MonitorParams {
     int64_t          elRatio = cfg::EL_RATIO;
     int              pitchSign = cfg::PITCH_SIGN;
     double           pitchOffsetRad = cfg::PITCH_OFFSET_RAD;
+    // External encoder source at boot (add-switchable-ext-source); only an
+    // EXT_SWITCH=1 build ever changes it (SetExtSource).
+    uint8_t          extBootSource = cfg::EXT_BOOT_SOURCE;
 };
 
 // Outcome of Monitor::SetTolerance.
@@ -53,6 +56,13 @@ struct TolChange {
     uint32_t  oldUrad;       // active tolerance before the request
     uint32_t  activeUrad;    // active tolerance after the request
     uint32_t  generation;    // after the request
+};
+
+// Outcome of Monitor::SetExtSource.
+struct ExtSourceChange {
+    TolResult result;        // Applied, Running or OutOfBounds
+    uint8_t   source;        // in force after the request (cfg::EXT_SOURCE_*)
+    uint32_t  generation;    // switches applied since boot
 };
 
 struct MonitorInputs {
@@ -122,6 +132,20 @@ public:
     // Never clears a trip. The generation counts value changes.
     TolChange SetTolerance(uint32_t valueUrad);
     uint32_t ActiveToleranceUrad() const { return m_tolUrad; }
+
+    // External encoder source request (add-switchable-ext-source, design D3).
+    // Called by the safety core between cycles, like SetTolerance:
+    //   source > 1                       -> OutOfBounds, unchanged
+    //   running                          -> Running, unchanged
+    //   tripped, same source             -> Applied, unchanged
+    //   tripped, other source            -> Applied; source and generation
+    //                                       change, so from the next Step the
+    //                                       channel is invalid until core 0
+    //                                       publishes the new generation (D4)
+    // Never clears a trip.
+    ExtSourceChange SetExtSource(uint8_t source);
+    uint8_t  ExtSource() const { return m_extSource; }
+    uint32_t ExtGeneration() const { return m_extGen; }
     uint32_t ToleranceGeneration() const { return m_tolGen; }
 
     // Output readback for the cycle just stepped; trips on mismatch and then
@@ -163,6 +187,8 @@ private:
     bool           m_first = true;
     uint32_t       m_tolUrad;         // active cross-check tolerance
     uint32_t       m_tolGen = 0;
+    uint8_t        m_extSource;       // cfg::EXT_SOURCE_REAL or _SIM
+    uint32_t       m_extGen = 0;      // ExtInput.gen accepted by the channel
     bool           m_prevExtValid = false;
     ExtInvalid     m_prevExtReason = ExtInvalid::None;
     bool           m_posAbove = false;  // last trusted position was above testPos

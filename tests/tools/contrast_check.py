@@ -48,6 +48,11 @@ PAIRS = [
     ("WHITE", "iorange", 3.0, "drag handle grip lines (graphic)"),
     ("WHITE", "iorange", 4.5, "drag handle readout text (12 px bold)"),
     ("blue", "card", 3.0, "drag handle keyboard focus ring (graphic)"),
+    # switchable external encoder (add-switchable-ext-source 3.2)
+    ("WHITE", "btn", 4.5, "encoder switch: selected source (15 px bold)"),
+    ("label", "fill", 4.5, "encoder switch: other source"),
+    ("label2", "fill", 4.5, "encoder switch: other source while disabled"),
+    ("blue", "fill", 3.0, "encoder switch keyboard focus ring (graphic)"),
 ]
 
 

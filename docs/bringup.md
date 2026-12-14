@@ -263,14 +263,24 @@ backwards through 0 wraps to 16777215, which counts as above.
   - version 4 → 156-byte `XRSP` v4: adds the zone block (flags, cause, cell,
     az/el in mdeg, the elevation raw position, the map hash, the azimuth
     window; SHA-256 over bytes 0–123). A single-axis build answers it with
-    the zone block zero except the window. Layout: `core/status_codec.h`;
+    the zone block zero except the window and flags 0x20/0x40 (switchable
+    external encoder, §7.4). Layout: `core/status_codec.h`;
     spec: `openspec/changes/add-az-el-zone-inhibit/specs/zone-inhibit/spec.md`
     ("Zone status fields").
 - Tolerance set: 56-byte `XSET` (boot id, counter, value in µrad,
   HMAC-SHA256 over bytes 0–23) → 60-byte `XSAK` (result, active value,
   generation, HMAC over bytes 0–27). Requests with a bad HMAC or format get
   no reply; at most 10 are processed per second. Spec:
-  `openspec/changes/add-runtime-cross-tolerance/specs/`.
+  `openspec/changes/add-runtime-cross-tolerance/specs/`. The parameter byte
+  selects what is set:
+  - 1: the cross-check tolerance;
+  - 2: the manual elevation target, signed mdeg (`EL_SOURCE=manual` builds,
+    §7.3);
+  - 3: the external encoder source, 0 for the real encoder and 1 for the
+    simulator (`EXT_SWITCH=1` builds, §7.4). Only accepted while tripped; the
+    XSAK value is the source in force and its generation the switch count.
+
+  Every other build answers parameters 2 and 3 with `bad-parameter`.
 - Reference implementations: `tools/ext_encoder_sim.py`, `tools/frontend_check.py`,
   `tools/se_protocol.py`.
 
@@ -478,6 +488,73 @@ A plain `make ZONE=1` build shows no badge and no field. The bridge then
 answers `POST /api/test-el` with 409 and sends nothing, and the board itself
 answers `bad-parameter` to such a request.
 
+### 7.4 Switching between the simulator and the real external encoder (`make EXT_SWITCH=1`, bench only)
+
+A normal build has one external encoder address, fixed at build time:
+- the real encoder at `192.168.3.10:5556` on `eth0`;
+- with `DIAG=extfe`, the simulator on the Mac at `192.168.2.44:5556` over the
+  frontend cable.
+
+The bench build `make EXT_SWITCH=1` contains both, and the operator console
+switches between them without a new image:
+
+| Build | Boots on |
+|---|---|
+| `make EXT_SWITCH=1` | the real encoder (`eth0`) |
+| `make EXT_SWITCH=1 DIAG=extfe` | the simulator (frontend cable) |
+
+It combines with the other bench flags, for example
+`make EXT_SWITCH=1 DIAG=extfe ZONE=1 EL_SOURCE=manual`. It cannot be combined
+with `SINGLE_NIC=1`: the build stops with an error naming both flags. Boot it
+from RAM over TFTP only (§8). Never deploy it as `k.img` or use it on a
+mount: the simulator follows the board's own azimuth, so it is not an
+independent check.
+
+**What it shows.**
+- The boot log prints
+  `BENCH BUILD: external encoder switchable (boot source sim)` (or `real`)
+  just after the boot id line.
+- Every STATUS line ends with `ext_src=sim` or `ext_src=real`.
+- Status v4 sets flag 0x20, plus 0x40 while the simulator is selected.
+- In the console, the External encoder card shows a **Source** switch,
+  **Simulator | Real encoder**, set from the board's status. While the
+  simulator is selected, a **BENCH: simulator** badge is shown.
+
+**Switching.**
+1. The switch works **only while the board is tripped**. While running, it is
+   disabled and says "Switch only while tripped". If a request reaches the
+   board anyway, the board answers `running` and changes nothing
+   (`EXTSRC refused: running source=sim from …`).
+2. To switch during a run, trip the board first. Any trip will do, for
+   example `offset 0.5` in the simulator, then `offset 0`.
+3. Pick the other source. Within a second the result reads
+   `applied: now on the real encoder (switch 1)`. The log shows
+   `EXTSRC source=real gen=1 from 192.168.2.44`, then the subscriber's
+   `source switched to real (192.168.3.10:5556), generation 1`.
+4. From that safety cycle on, nothing from the old connection counts. The
+   channel is `ext-disconnected` until the new endpoint delivers a message,
+   and the trip stays latched (`Also: ext-fault`).
+5. When the channel is valid again and the cross-check agrees, type `ack`.
+   If the new source is absent, for example the real encoder with no `eth0`
+   cable, the channel stays `ext-disconnected` and the ack is refused with
+   `ext-fault`. A reconnect is tried every second. Switch back while still
+   tripped.
+
+Every boot starts on the build's boot source; the choice is not stored.
+
+On the Mac without the board:
+
+```sh
+make -C tests fake-board
+tests/build/fake_board --port 15002 --key secrets/tol_key.bin --mode running \
+    --log tests/build/fake-serial.log --ext-switch sim
+tools/se_bridge.py --board-host 127.0.0.1 --board-port 15002 --log tests/build/fake-serial.log
+```
+
+On the fake board, a switch reconnects after 200 ms. To trip it, type
+`distance 0.5` and then `distance 0` on its stdin. `absent sim` or
+`absent real` makes that endpoint never answer, and `absent none` undoes it.
+
 ### Known limitation: whole-turn blind spot
 Yaw carries no turn count, so only the angle **within one revolution** is
 cross-checked. An SSI position that is off by exactly a whole number of
@@ -618,10 +695,10 @@ What each section shows (all from the board, refreshed 10 times a second):
 | Header | Board address, build id, boot id, uptime; the pill says `Connected · 10 Hz` or how long the board has been silent |
 | Banner | **Running**, **Tripped: \<reason\>** (with the instruction to type `ack` on the serial console), or **Board not responding**; relay state and since when |
 | Position · SSI encoder | Position against the travel window. `LIMIT_MIN`/`LIMIT_MAX` come from the firmware itself (status v3); "untrusted" and no marker while the encoder is not trusted |
-| External encoder | Yaw, pitch, channel valid or not, rejected messages |
+| External encoder | Yaw, pitch, channel valid or not, rejected messages; in the switchable bench build (§7.4) also the Simulator / Real encoder switch and the BENCH: simulator badge |
 | Cross-check | Distance, active tolerance and generation, margin (red when negative), 60 s chart with tripped time shaded |
 | Tolerance | Active value, new value with −/+ (0.005 rad), Apply, the bounds reported by the firmware, a line saying what the board will do with the value |
-| Events | Newest 50 events of the current boot from the serial log: trips, further faults, acknowledgements, tolerance changes and refusals, channel changes; in a zone build also zone inhibit and clear, and trips name the axis (`on az`, `on el`, `on inhibit output`); in the manual elevation test build (§7.3) also the test build line and each test elevation set or refusal |
+| Events | Newest 50 events of the current boot from the serial log: trips, further faults, acknowledgements, tolerance changes and refusals, channel changes; in a zone build also zone inhibit and clear, and trips name the axis (`on az`, `on el`, `on inhibit output`); in the manual elevation test build (§7.3) also the test build line and each test elevation set or refusal; in the switchable bench build (§7.4) also the bench build line and each source switch or refusal |
 | Diagnostics | Worst cycle and largest gap (from the log's STATUS line), set requests not applied, round trip, hash check |
 
 Rules the page follows:

@@ -196,11 +196,23 @@ void CKernel::FinishBootId(se::BootIdCollector &bootId) {
 
 // Created suspended; Run() starts them once core 0 is in its loop.
 void CKernel::CreateTasks() {
+#if CFG_EXT_SWITCHABLE
+    // Bench build (add-switchable-ext-source): both endpoints; core 1 selects.
+    char line[96];
+    se::FormatExtSwitchBootLine(se::cfg::EXT_BOOT_SOURCE, line, sizeof line);
+    m_Logger.Write(From, LogWarning, "%s", line);
+    m_pZmq = new se::ZmqSubTask(se::ExtEndpoint{m_pNetEnc, se::cfg::EXT_REAL_HOST},
+                                se::ExtEndpoint{m_pNetFe, se::cfg::EXT_SIM_HOST}, se::cfg::EXT_BOOT_SOURCE);
+#else
     CNetSubSystem *pZmqNet = se::cfg::EXT_ON_FRONTEND ? m_pNetFe : m_pNetEnc;
     if (se::cfg::EXT_ON_FRONTEND) {
         m_Logger.Write(From, LogWarning, "BENCH BUILD: external encoder expected on the frontend network");
     }
-    if (pZmqNet) m_pZmq = new se::ZmqSubTask(pZmqNet);
+    if (pZmqNet) {
+        se::ExtEndpoint ep{pZmqNet, se::cfg::EXT_HOST};
+        m_pZmq = new se::ZmqSubTask(ep, ep, se::cfg::EXT_BOOT_SOURCE);
+    }
+#endif
     if (m_pNetFe) {
         const u8 *ip = se::cfg::SINGLE_NIC ? se::cfg::ENC_NET_IP : se::cfg::FE_NET_IP;
         m_Logger.Write(From, LogNotice, "frontend network: %u.%u.%u.%u on net device %u", ip[0], ip[1],

@@ -89,6 +89,16 @@ endif
 ifdef TEST_POS_HYST
 DEFINE += -DCFG_TEST_POS_HYST=$(TEST_POS_HYST)
 endif
+# Bench build only (openspec add-switchable-ext-source): external encoder
+# switchable at runtime between the real encoder (eth0) and the simulator
+# (frontend network), only while tripped. Never for a real mount.
+#   make EXT_SWITCH=1 [DIAG=extfe]
+ifeq ($(EXT_SWITCH),1)
+ifeq ($(SINGLE_NIC),1)
+$(error EXT_SWITCH=1 cannot be combined with SINGLE_NIC=1 (the simulator is on the frontend network))
+endif
+DEFINE += -DCFG_EXT_SWITCHABLE=1
+endif
 ifeq ($(FAULT),hang-core0)
 DEFINE += -DSE_FAULT_HANG_CORE0
 endif

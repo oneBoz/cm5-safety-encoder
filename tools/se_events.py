@@ -32,6 +32,10 @@ def _rest(s):
     return s.strip()
 
 
+def _src(s):
+    return "simulator" if s == "sim" else "real encoder"
+
+
 def _deg(s):
     """"+30.000" -> "30", "-2.500" -> "-2.5": a logged angle without padding."""
     v = float(s)
@@ -81,10 +85,19 @@ PATTERNS = [
                 r"\(target ([+-]\d+\.\d+)\)$"), "test-el-refused",
      lambda m: f"Test elevation {_deg(m.group(1))}° refused: {m.group(3)}",
      lambda m: f"target {_deg(m.group(4))}° · from {m.group(2)}"),
+    # switchable external encoder (openspec add-switchable-ext-source, D5)
+    (re.compile(r"^EXTSRC source=(sim|real) gen=(\d+) from (\S+)$"), "ext-source",
+     lambda m: f"External encoder switched to the {_src(m.group(1))}",
+     lambda m: f"switch {m.group(2)} · from {m.group(3)}"),
+    (re.compile(r"^EXTSRC refused: (\S+) source=(sim|real) from (\S+)$"), "ext-source-refused",
+     lambda m: f"Encoder switch refused: {m.group(1)}",
+     lambda m: f"stays on the {_src(m.group(2))} · from {m.group(3)}"),
 ]
 
 # Logged by the kernel before the boot id line; read_events turns it into an
 # event at board time 0 of that boot.
+# Logged by the kernel just after the boot id line (switchable bench build).
+EXT_SWITCH_BUILD_RE = re.compile(r"^BENCH BUILD: external encoder switchable \(boot source (sim|real)\)$")
 TEST_BUILD_RE = re.compile(r"^TEST BUILD: elevation is manual \(start ([+-]\d+\.\d+) deg, "
                            r"slew (\d+\.\d+) deg/s\)$")
 
@@ -119,7 +132,9 @@ STATUS_RE = re.compile(
     r" ssi_bad=(\d+) ext_rej=(\d+) cyc_max=(\d+)us gap_max=(\d+)us tol=(\d+\.\d+)"
     # zone build only (openspec add-az-el-zone-inhibit, design D8)
     r"(?: az=([+-]\d+\.\d|untrusted) el=([+-]\d+\.\d|untrusted) cell=(\d+,\d+|none)"
-    r" inhibit=([01]) cause=(\S+) map=([0-9a-f]{16})( el_src=manual)?)?$")
+    r" inhibit=([01]) cause=(\S+) map=([0-9a-f]{16})( el_src=manual)?)?"
+    # switchable external encoder (openspec add-switchable-ext-source)
+    r"(?: ext_src=(sim|real))?$")
 BUILD_RE = re.compile(r"^safety-encoder (\S+), built ")
 WINDOW_RE = re.compile(r"^window \[(\d+), (\d+)\] counts, cross tolerance \d+ urad "
                        r"\(runtime bounds \[(\d+), (\d+)\]\)")
@@ -184,7 +199,7 @@ def read_serial_status(path=DEFAULT_LOG, tail_bytes=TAIL_BYTES):
     if status is None:
         return None
     board_s, (reason, pos, yaw, pitch, ext, ssi_bad, ext_rej, _cyc, _gap, tol,
-              z_az, z_el, z_cell, z_inh, z_cause, z_map, z_manual) = status
+              z_az, z_el, z_cell, z_inh, z_cause, z_map, z_manual, ext_src) = status
     trusted = pos != "untrusted"
     ext_valid = ext is None
     r = dict(version="serial", source="serial", state="tripped" if reason else "running",
@@ -200,6 +215,7 @@ def read_serial_status(path=DEFAULT_LOG, tail_bytes=TAIL_BYTES):
         lmin, lmax, tmin, tmax = boot_window
         r["limits"] = dict(min=lmin, max=lmax)
         r["tol_bounds"] = dict(min=tmin / 1e6, max=tmax / 1e6)
+    r["ext_switch"] = dict(source=ext_src) if ext_src else None
     r["zone"] = None
     if z_inh is not None:
         r["zone"] = dict(
@@ -265,6 +281,12 @@ def read_events(board_boot_id, board_uptime_ms=None, path=DEFAULT_LOG, now=None,
                                    "detail": f"start {_deg(test_build.group(1))}° · "
                                              f"slew {_deg(test_build.group(2))}°/s"})
                 test_build = None
+                continue
+            xb = EXT_SWITCH_BUILD_RE.match(msg)
+            if xb and current is not None:
+                events.append({"board_s": 0.0, "kind": "ext-switch-build",
+                               "title": "Bench build: external encoder switchable",
+                               "detail": f"boot source: {_src(xb.group(1))}"})
                 continue
             b = DIAG_BOOT_RE.match(msg)
             if b and b.group(1) != current:

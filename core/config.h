@@ -124,6 +124,12 @@
 #ifndef CFG_SINGLE_NIC
 #define CFG_SINGLE_NIC 0               // 1: both roles on onboard eth0
 #endif
+// Bench build only (openspec add-switchable-ext-source): both external encoder
+// endpoints compiled in, selected at runtime by XSET parameter 3 while tripped.
+//   make EXT_SWITCH=1 [DIAG=extfe]
+#ifndef CFG_EXT_SWITCHABLE
+#define CFG_EXT_SWITCHABLE 0
+#endif
 
 namespace se {
 namespace cfg {
@@ -224,6 +230,15 @@ constexpr uint8_t  EXT_HOST[4]          = {192, 168, 3, 10};
 constexpr bool     EXT_ON_FRONTEND      = false;
 #endif
 constexpr uint16_t EXT_PORT             = 5556;
+// Switchable bench build (EXT_SWITCH=1): the real encoder on eth0 (net 0) and
+// the simulator on the Mac over the frontend network (net 1); boots on the
+// simulator with DIAG=extfe, else on the real encoder.
+constexpr bool     EXT_SWITCHABLE       = CFG_EXT_SWITCHABLE != 0;
+constexpr uint8_t  EXT_REAL_HOST[4]     = {192, 168, 3, 10};
+constexpr uint8_t  EXT_SIM_HOST[4]      = {192, 168, 2, 44};
+constexpr uint8_t  EXT_SOURCE_REAL      = 0;   // XSET parameter 3 values
+constexpr uint8_t  EXT_SOURCE_SIM       = 1;
+constexpr uint8_t  EXT_BOOT_SOURCE      = EXT_ON_FRONTEND ? EXT_SOURCE_SIM : EXT_SOURCE_REAL;
 constexpr uint8_t  FE_NET_IP[4]         = {192, 168, 2, 49};
 constexpr uint8_t  FE_NET_MASK[4]       = {255, 255, 255, 0};
 constexpr uint16_t STATUS_PORT          = 5002;
@@ -241,6 +256,8 @@ static_assert(LIMIT_MIN < LIMIT_MAX, "LIMIT_MIN must be less than LIMIT_MAX");
 static_assert(TEST_POS <= 16777215, "TEST_POS must be within the 24-bit range 0..16777215");
 static_assert(TEST_POS_HYST <= TEST_POS, "TEST_POS_HYST must not exceed TEST_POS");
 static_assert(YAW_SIGN == 1 || YAW_SIGN == -1, "YAW_SIGN must be +1 or -1");
+static_assert(!(EXT_SWITCHABLE && SINGLE_NIC),
+              "EXT_SWITCH=1 needs the frontend network: it cannot be combined with SINGLE_NIC=1");
 static_assert(CROSS_TOL_RAD > 0.0 && CROSS_TOL_RAD < 3.14159,
               "CROSS_TOL_RAD must be in (0, pi)");
 static_assert(CROSS_TOL_MIN_RAD > 0.0 && CROSS_TOL_MIN_RAD < 3.14159,

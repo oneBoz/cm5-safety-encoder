@@ -14,7 +14,7 @@ LimitParams LimitsFor(const MonitorParams &p) {
 
 Monitor::Monitor(const MonitorParams &p)
     : m_p(p), m_ext(p.ext), m_cross(p.cross), m_limit(LimitsFor(p)), m_sup(p.supervisor),
-      m_tolUrad(cfg::RadToUrad(p.cross.tolRad)), m_crossEl(p.cross) {
+      m_tolUrad(cfg::RadToUrad(p.cross.tolRad)), m_extSource(p.extBootSource), m_crossEl(p.cross) {
     m_p.limits = LimitsFor(p);
     if (m_p.zoneEnabled) {
         m_mapOk = m_p.zoneMap != nullptr && ZoneMapHashOk(*m_p.zoneMap);
@@ -40,6 +40,25 @@ TolChange Monitor::SetTolerance(uint32_t valueUrad) {
     }
     c.activeUrad = m_tolUrad;
     c.generation = m_tolGen;
+    return c;
+}
+
+ExtSourceChange Monitor::SetExtSource(uint8_t source) {
+    ExtSourceChange c{TolResult::Applied, m_extSource, m_extGen};
+    if (source > cfg::EXT_SOURCE_SIM) {
+        c.result = TolResult::OutOfBounds;
+        return c;
+    }
+    if (!m_limit.Tripped()) {
+        c.result = TolResult::Running;   // switching only while the relay is off
+        return c;
+    }
+    if (source != m_extSource) {
+        m_extSource = source;
+        m_extGen++;
+    }
+    c.source = m_extSource;
+    c.generation = m_extGen;
     return c;
 }
 
@@ -88,6 +107,7 @@ void Monitor::FillSnapshot(MonitorOutputs *o) {
     s.ssiTrusted = m_encStatus.trusted;
     s.ssiPosition = m_encStatus.position;
     s.extValid = m_extStatus.valid;
+    s.extSim = m_extSource == cfg::EXT_SOURCE_SIM;
     s.extInvalid = m_extStatus.reason;
     s.yaw = m_extStatus.yaw;
     s.pitch = m_extStatus.pitch;
@@ -119,12 +139,19 @@ MonitorOutputs Monitor::Step(const MonitorInputs &in) {
     if (m_first) m_startUs = in.nowUs;
     m_nowUs = in.nowUs;
     m_cycle++;
-    m_extIn = in.ext;
+    // A state published for another source generation (before a switch, or
+    // the old connection after it) never counts: disconnected (design D4).
+    ExtInput ext = in.ext;
+    if (ext.gen != m_extGen) {
+        ext.connected = false;
+        ext.hasSample = false;
+    }
+    m_extIn = ext;
 
     m_sup.CycleStart(in.nowUs, in.heartbeat);
     const bool zone = m_p.zoneEnabled;
     m_encStatus = m_enc.Update(in.ssi);
-    m_extStatus = m_ext.Update(in.ext, in.nowUs);
+    m_extStatus = m_ext.Update(ext, in.nowUs);
     m_crossResult = m_cross.Update(m_encStatus.trusted, m_encStatus.position, m_extStatus.valid,
                                    m_extStatus.thetaExt, in.nowUs);
     double thetaPitch = 0.0;

@@ -167,6 +167,20 @@
   #zmap text.zhtext { fill: #FFFFFF; font-weight: 600; font-variant-numeric: tabular-nums; }
   .k-test-el .eicon { background: var(--iblue); }
   .k-test-el-refused .eicon, .k-test-build .eicon { background: var(--iorange); }
+  .k-ext-source .eicon { background: var(--iblue); }
+  .k-ext-source-refused .eicon, .k-ext-switch-build .eicon { background: var(--iorange); }
+  /* Switchable external encoder (openspec add-switchable-ext-source, design D6) */
+  .seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 12px; background: var(--fill); }
+  #extsw { flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+  #extres { padding-bottom: 12px; }
+  .seg button { min-height: 44px; min-width: 44px; padding: 0 16px; border: 0; border-radius: 10px; font-size: 15px; font-weight: 600; white-space: nowrap;
+                color: var(--label); background: transparent; cursor: pointer; }
+  .seg button[aria-pressed="true"] { color: #FFFFFF; background: var(--btn); }
+  .seg button:disabled { cursor: default; }
+  .seg button:disabled:not([aria-pressed="true"]) { color: var(--label2); }
+  .seg button:focus-visible { outline: 3px solid var(--blue); outline-offset: 1px; }
+  #extsw > label, #extsw > span:first-child { display: flex; flex-direction: column; }
+  .exttest { margin: 0 16px 12px; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 </style>
 </head>
@@ -274,6 +288,18 @@
         </div>
         <div class="row"><span>Channel</span><span class="val" id="extstate">—</span></div>
         <div class="row"><span>Rejected messages</span><span class="val" id="extrej">—</span></div>
+        <div class="row" id="extsw" role="group" aria-labelledby="extsw-l" hidden>
+          <span><span id="extsw-l">Source</span><span class="cap" id="exthint">Switch only while tripped</span></span>
+          <div class="seg">
+            <button type="button" id="extsim" aria-pressed="false" aria-describedby="exthint">Simulator</button>
+            <button type="button" id="extreal" aria-pressed="false" aria-describedby="exthint">Real encoder</button>
+          </div>
+        </div>
+        <p class="result" id="extres" role="status" hidden></p>
+        <div class="ztest exttest" id="exttest" hidden>
+          <span class="tbadge">BENCH: simulator</span>
+          <span class="cap">Bench build: the cross-check compares against the simulator on the Mac, not an independent encoder.</span>
+        </div>
       </div>
     </section>
   </div>
@@ -469,6 +495,7 @@
     set("pitch", on && s.ext_valid ? signed(s.pitch, 4) : "—");
     set("extstate", !on ? "—" : s.ext_valid ? "Valid" : "Invalid");
     set("extrej", on ? grp(s.ext_rejected) : "—");
+    renderExtSwitch(on);
 
     // cross-check
     var d = on && s.cross_evaluated ? s.distance : null;
@@ -574,6 +601,47 @@
     zoneDrawn = z;
   }
   function vis(id, show) { var n = $(id); if (n) n.setAttribute("visibility", show ? "visible" : "hidden"); }
+
+  // ---- switchable external encoder (openspec add-switchable-ext-source, D6)
+  var extSending = false;
+  function extReady(on) {
+    var sw = st && st.ext_switch;
+    return !!(on && sw && st.source !== "serial" && st.state !== "running" && !extSending);
+  }
+  function renderExtSwitch(on) {
+    var sw = st && st.ext_switch;
+    $("extsw").hidden = !sw; $("extres").hidden = !sw;
+    $("exttest").hidden = !(sw && sw.source === "sim");
+    if (!sw) return;
+    var ready = extReady(on);
+    $("extsim").setAttribute("aria-pressed", sw.source === "sim" ? "true" : "false");
+    $("extreal").setAttribute("aria-pressed", sw.source === "real" ? "true" : "false");
+    $("extsim").disabled = $("extreal").disabled = !ready;
+    set("exthint", st.source === "serial" ? "Not available in serial-only mode"
+      : !on ? "Board not responding"
+      : st.state === "running" ? "Switch only while tripped"
+      : extSending ? "Switching…"
+      : "The trip stays latched: acknowledge once the new source is valid");
+  }
+  function sendExtSource(source) {
+    var sw = st && st.ext_switch, res = $("extres");
+    if (!extReady(online()) || !sw || sw.source === source) return;
+    extSending = true; renderExtSwitch(online());
+    res.className = "result"; res.textContent = "Switching to the " + (source === "sim" ? "simulator" : "real encoder") + "…";
+    api("POST", "/api/ext-source", { source: source }).then(function (r) {
+      var name = r.source === "sim" ? "simulator" : "real encoder";
+      res.className = "result " + (r.result === "applied" ? "ok" : r.result === "running" ? "warn" : "bad");
+      res.textContent = r.result === "applied"
+        ? "applied: now on the " + name + " (switch " + r.generation + "). Acknowledge once the channel is valid."
+        : r.result + ": stays on the " + name + (r.result === "running" ? " (switch only while tripped)" : "");
+    }).catch(function (e) {
+      res.className = "result bad"; res.textContent = "Not applied: " + e.message + ".";
+    }).then(function () {
+      extSending = false; pollStatus(); setTimeout(pollEvents, 300);
+    });
+  }
+  $("extsim").addEventListener("click", function () { sendExtSource("sim"); });
+  $("extreal").addEventListener("click", function () { sendExtSource("real"); });
 
   function renderZone(on) {
     var s = st, zs = s && s.zone;
@@ -916,7 +984,8 @@
     channel: "M4 9h14l-3-3M20 15H6l3 3",
     position: "M12 18V6M7 11l5-5 5 5", "position-back": "M12 6v12M7 13l5 5 5-5",
     zone: "M12 5a7 7 0 1 0 .01 0M7 7l10 10", "zone-clear": "M6 12.5l4 4 8-9",
-    "test-el": "M12 19V5M7 10l5-5 5 5", "test-el-refused": "M6 18L18 6", "test-build": "M12 6v7M12 17v.01"
+    "test-el": "M12 19V5M7 10l5-5 5 5", "test-el-refused": "M6 18L18 6", "test-build": "M12 6v7M12 17v.01",
+    "ext-source": "M4 9h14l-3-3M20 15H6l3 3", "ext-source-refused": "M6 18L18 6", "ext-switch-build": "M12 6v7M12 17v.01"
   };
   function renderEvents(msg) {
     var ol = $("events");

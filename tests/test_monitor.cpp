@@ -585,3 +585,99 @@ TEST(mon_test_pos_held_while_untrusted) {
     r.Cycles(5);                                   // untrusted: no "back below"
     CHECK(!r.LogHas("POS back"));
 }
+
+// ------------------------- add-switchable-ext-source (design D3, D4)
+
+TEST(ext_source_switch_refused_while_running) {
+    // Spec "Refused while running": nothing changes, the relay stays on.
+    Rig r;
+    RunNormally(r);
+    se::ExtSourceChange c = r.mon.SetExtSource(se::cfg::EXT_SOURCE_SIM);
+    CHECK(c.result == se::TolResult::Running);
+    CHECK_EQ(c.source, se::cfg::EXT_SOURCE_REAL);
+    CHECK_EQ(c.generation, 0u);
+    r.Cycles(5);
+    CHECK(!r.last.snapshot.tripped);
+    CHECK(r.last.snapshot.extValid);
+    CHECK(r.relay.level);
+    CHECK(r.mon.SetExtSource(2).result == se::TolResult::OutOfBounds);
+}
+
+TEST(ext_source_switch_old_samples_ignored_then_ack_on_new_source) {
+    // Spec "Switch while tripped", "Old samples ignored", "Ack after switching".
+    Rig r;
+    RunNormally(r);
+    r.yawOffset = 0.5;
+    r.Cycles(30);
+    CHECK(r.last.snapshot.tripped);
+    r.yawOffset = 0.0;
+    se::ExtSourceChange c = r.mon.SetExtSource(se::cfg::EXT_SOURCE_SIM);
+    CHECK(c.result == se::TolResult::Applied);
+    CHECK_EQ(c.source, se::cfg::EXT_SOURCE_SIM);
+    CHECK_EQ(c.generation, 1u);
+    CHECK_EQ(r.mon.ExtGeneration(), 1u);
+    // the old connection keeps delivering good samples (generation 0)
+    r.Cycle();
+    CHECK(!r.last.snapshot.extValid);                 // invalid in the first cycle
+    r.Cycles(20);
+    CHECK(!r.last.snapshot.extValid);
+    CHECK(!r.relay.level);
+    r.Cycle(true);                                    // ack refused: ext-fault
+    CHECK(r.last.snapshot.tripped);
+    CHECK(r.LogHas("ack rejected: ext-fault"));
+    // core 0 reconnects to the new endpoint: generation 1
+    r.ext.gen = 1;
+    r.Connect();
+    r.Cycles(3);
+    CHECK(r.last.snapshot.extValid);
+    r.Cycle(true);
+    CHECK(!r.last.snapshot.tripped);
+    CHECK(r.relay.level);
+}
+
+TEST(ext_source_switch_mismatched_new_source_refused_ack) {
+    // Spec "Ack with a mismatched source".
+    Rig r;
+    RunNormally(r);
+    r.Disconnect();
+    r.Cycles(60);
+    CHECK(r.last.snapshot.tripped);
+    CHECK(r.mon.SetExtSource(se::cfg::EXT_SOURCE_SIM).result == se::TolResult::Applied);
+    r.ext.gen = 1;
+    r.yawOffset = 0.5;                                // the new source disagrees
+    r.Connect();
+    r.Cycles(30);
+    r.Cycle(true);
+    CHECK(r.last.snapshot.tripped);
+    CHECK(r.LogHas("ack rejected: discrepancy"));
+    CHECK(!r.relay.level);
+}
+
+TEST(ext_source_same_source_and_back) {
+    // Same source: applied, generation unchanged. Switching back bumps it again.
+    Rig r;
+    r.Cycles(3);                                      // power-up trip
+    se::ExtSourceChange c = r.mon.SetExtSource(se::cfg::EXT_SOURCE_REAL);
+    CHECK(c.result == se::TolResult::Applied);
+    CHECK_EQ(c.generation, 0u);
+    CHECK_EQ(r.mon.SetExtSource(se::cfg::EXT_SOURCE_SIM).generation, 1u);
+    c = r.mon.SetExtSource(se::cfg::EXT_SOURCE_REAL);
+    CHECK_EQ(c.generation, 2u);
+    CHECK_EQ(c.source, se::cfg::EXT_SOURCE_REAL);
+    // a sample tagged with the in-between generation never counts
+    r.ext.gen = 1;
+    r.Connect();
+    r.Cycles(5);
+    CHECK(!r.last.snapshot.extValid);
+    r.ext.gen = 2;
+    r.Cycles(3);
+    CHECK(r.last.snapshot.extValid);
+}
+
+TEST(ext_source_boot_source_param) {
+    se::MonitorParams p;
+    p.extBootSource = se::cfg::EXT_SOURCE_SIM;
+    se::Monitor m(p);
+    CHECK_EQ(m.ExtSource(), se::cfg::EXT_SOURCE_SIM);
+    CHECK_EQ(se::Monitor().ExtSource(), se::cfg::EXT_BOOT_SOURCE);
+}

@@ -8,6 +8,9 @@
 //   ackRequests, heartbeat: counters written by core 0 only (atomic)
 //   core1State: written by core 1 only
 //   testElTarget core 0 (status) -> core 1   manual elevation (EL_SOURCE=manual only)
+//   extSrcRequest core 0 (status) -> core 1  external encoder source (EXT_SWITCH=1 only)
+//   extSrcResult  core 1 -> core 0 (status)  its result
+//   extSelect     core 1 -> core 0 (zmq_sub) source and generation to connect to
 #ifndef SE_SHARED_STATE_H
 #define SE_SHARED_STATE_H
 
@@ -30,6 +33,12 @@ struct TestElBox {
     uint32_t generation;
 };
 
+// Source the subscriber must connect to; gen 0 = the boot source (no switch yet).
+struct ExtSelectBox {
+    uint8_t  source;
+    uint32_t gen;
+};
+
 struct SharedState {
     SeqlockMailbox<ExtInput>    ext;
     SeqlockMailbox<SnapshotBox> snapshot;
@@ -38,6 +47,11 @@ struct SharedState {
     SeqlockMailbox<TolResultBox>  tolResult;
 #if CFG_EL_SOURCE_MANUAL
     SeqlockMailbox<TestElBox>     testElTarget;
+#endif
+#if CFG_EXT_SWITCHABLE
+    SeqlockMailbox<TolRequestBox>   extSrcRequest;
+    SeqlockMailbox<ExtSrcResultBox> extSrcResult;
+    SeqlockMailbox<ExtSelectBox>    extSelect;
 #endif
     uint32_t ackRequests = 0;
     uint32_t heartbeat = 0;

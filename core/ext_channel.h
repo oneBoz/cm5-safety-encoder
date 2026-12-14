@@ -20,6 +20,9 @@ struct ExtInput {
     double   pitch;
     uint32_t rejected;      // total rejected messages (size + format + range)
     uint32_t accepted;      // total accepted messages
+    // Source generation this state belongs to (add-switchable-ext-source, D4).
+    // The safety core counts it as disconnected unless it equals its own.
+    uint32_t gen = 0;
 };
 
 struct ExtStatus {

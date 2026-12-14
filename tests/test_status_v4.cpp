@@ -170,3 +170,70 @@ TEST(zone_boot_line) {
     se::FormatZoneMapLine(nullptr, false, buf, sizeof buf);
     CHECK(std::string(buf).find("missing") != std::string::npos);
 }
+
+TEST(status_v4_ext_source_flags) {
+    // add-switchable-ext-source, spec "Flags follow the switch" / "Normal build":
+    // 0x20 switchable, 0x40 simulator selected, in zone and single-axis builds.
+    uint8_t out[se::XRSP_V4_SIZE];
+    se::StatusExtras x{1, 0};
+    se::BuildXrspV4(ZoneSnap(), 1, kBuild, x, se::StatusLimits(), out);
+    CHECK_EQ(out[80] & 0x60, 0);                     // normal build: both clear
+    x.extSim = true;                                 // sim without switchable: never reported
+    se::BuildXrspV4(ZoneSnap(), 1, kBuild, x, se::StatusLimits(), out);
+    CHECK_EQ(out[80] & 0x60, 0);
+    x.extSwitchable = true;
+    x.extSim = false;
+    se::BuildXrspV4(ZoneSnap(), 1, kBuild, x, se::StatusLimits(), out);
+    CHECK_EQ(out[80], 0x2f);                         // zone flags kept, real encoder
+    x.extSim = true;
+    se::BuildXrspV4(ZoneSnap(), 1, kBuild, x, se::StatusLimits(), out);
+    CHECK_EQ(out[80], 0x6f);
+    CHECK(se::XrspV4HashValid(out));
+    se::StatusSnapshot s = ZoneSnap();
+    s.zoneEnabled = false;                           // single-axis: only these two bits
+    se::BuildXrspV4(s, 1, kBuild, x, se::StatusLimits(), out);
+    CHECK_EQ(out[80], 0x60);
+    bool zero = true;
+    for (int i = 81; i < 116; i++) zero &= out[i] == 0;
+    CHECK(zero);
+}
+
+static bool EndsWith(const std::string &l, const std::string &tail) {
+    return l.size() >= tail.size() && l.compare(l.size() - tail.size(), tail.size(), tail) == 0;
+}
+
+TEST(status_line_ext_src) {
+    // add-switchable-ext-source, spec "Flags follow the switch" / "Normal build".
+    char buf[320];
+    se::StatusSnapshot s = ZoneSnap();
+    se::FormatStatus(s, 5000000, buf, sizeof buf, true, true);
+    std::string l(buf);
+    CHECK(EndsWith(l, " el_src=manual ext_src=real"));
+    s.extSim = true;
+    se::FormatStatus(s, 5000000, buf, sizeof buf, false, true);
+    l = buf;
+    CHECK(EndsWith(l, " ext_src=sim"));
+    s.zoneEnabled = false;                            // single-axis builds too
+    se::FormatStatus(s, 5000000, buf, sizeof buf, false, true);
+    l = buf;
+    CHECK(EndsWith(l, " ext_src=sim"));
+    se::FormatStatus(s, 5000000, buf, sizeof buf, false, false);
+    CHECK(std::string(buf).find("ext_src=") == std::string::npos);
+    se::FormatStatus(s, 5000000, buf, sizeof buf);   // this (normal) build's defaults
+    CHECK(std::string(buf).find("ext_src=") == std::string::npos);
+}
+
+TEST(ext_source_log_lines) {
+    char buf[200];
+    const uint8_t ip[4] = {192, 168, 2, 44};
+    se::FormatExtSwitchBootLine(se::cfg::EXT_SOURCE_SIM, buf, sizeof buf);
+    CHECK(std::string(buf) == "BENCH BUILD: external encoder switchable (boot source sim)");
+    se::FormatExtSwitchBootLine(se::cfg::EXT_SOURCE_REAL, buf, sizeof buf);
+    CHECK(std::string(buf) == "BENCH BUILD: external encoder switchable (boot source real)");
+    se::FormatExtSource(12345678, se::TolResult::Applied, se::cfg::EXT_SOURCE_SIM, 1, ip, buf, sizeof buf);
+    CHECK(std::string(buf) == "[   12.345678] EXTSRC source=sim gen=1 from 192.168.2.44");
+    se::FormatExtSource(12345678, se::TolResult::Running, se::cfg::EXT_SOURCE_REAL, 0, ip, buf, sizeof buf);
+    CHECK(std::string(buf) == "[   12.345678] EXTSRC refused: running source=real from 192.168.2.44");
+    se::FormatExtSource(1000000, se::TolResult::OutOfBounds, se::cfg::EXT_SOURCE_SIM, 2, ip, buf, sizeof buf);
+    CHECK(std::string(buf) == "[    1.000000] EXTSRC refused: out-of-bounds source=sim from 192.168.2.44");
+}

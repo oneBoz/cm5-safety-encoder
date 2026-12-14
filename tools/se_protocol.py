@@ -26,6 +26,8 @@ TOL_RESULTS = ["applied", "out-of-bounds", "running", "bad-boot-id", "replay", "
                "timeout"]
 PARAM_CROSS_TOL = 1
 PARAM_TEST_EL = 2      # manual elevation target, int32 mdeg (EL_SOURCE=manual builds)
+PARAM_EXT_SOURCE = 3   # external encoder source, 0 real / 1 simulator (EXT_SWITCH=1 builds)
+EXT_SOURCES = ("real", "sim")
 
 XREQ = struct.Struct(">4sB3xI")
 XRSP_HEAD = struct.Struct(">4sBBBBIIIiiII8s")      # bytes 0..43
@@ -108,7 +110,16 @@ def decode_xrsp(data, expect_id=None):
                  tol_bounds_urad=dict(min=tmin, max=tmax))
     if ver >= 4:
         r["zone"] = decode_zone_block(data[80:124])
+        r["ext_switch"] = decode_ext_switch(data[80])
     return r
+
+
+def decode_ext_switch(flags):
+    """v4 flags 0x20/0x40 (add-switchable-ext-source): None unless the build is
+    switchable, else {"source": "sim" | "real"}."""
+    if not flags & 0x20:
+        return None
+    return dict(source="sim" if flags & 0x40 else "real")
 
 
 def decode_zone_block(block):
@@ -222,6 +233,12 @@ class Client:
         """Sets the manual elevation target (EL_SOURCE=manual builds only).
         The XSAK's value_i32 is the target in mdeg."""
         return self._set(PARAM_TEST_EL, int(mdeg), retries, boot_id)
+
+    def set_ext_source(self, source, retries=3, boot_id=None):
+        """Switches the external encoder source ("sim" or "real"; EXT_SWITCH=1
+        builds only, accepted only while tripped). The XSAK's value_i32 is the
+        source in force (0 real, 1 sim) and generation the switch count."""
+        return self._set(PARAM_EXT_SOURCE, EXT_SOURCES.index(source), retries, boot_id)
 
     def _set(self, param, value, retries, boot_id):
         if self.key is None:
