@@ -107,6 +107,18 @@
 #ifndef CFG_GPIO_INHIBIT
 #define CFG_GPIO_INHIBIT 27            // pin 13, PLACEHOLDER, high = allowed
 #endif
+// Bench test build only (openspec add-manual-elevation-test-input):
+// `make ZONE=1 EL_SOURCE=manual` replaces the elevation encoder with a target
+// set over signed XSET. Never for a real mount.
+#ifndef CFG_EL_SOURCE_MANUAL
+#define CFG_EL_SOURCE_MANUAL 0
+#endif
+#ifndef CFG_EL_MANUAL_START_MDEG
+#define CFG_EL_MANUAL_START_MDEG 45000 // manual elevation at boot
+#endif
+#ifndef CFG_EL_MANUAL_SLEW_MDEG_PER_MS
+#define CFG_EL_MANUAL_SLEW_MDEG_PER_MS 30  // 30 deg/s
+#endif
 
 // ---------------------------------------------------------------- networking
 #ifndef CFG_SINGLE_NIC
@@ -187,6 +199,9 @@ constexpr double   PITCH_OFFSET_RAD     = CFG_PITCH_OFFSET_RAD;
 constexpr unsigned GPIO_EL_SSI_DATA     = CFG_GPIO_EL_SSI_DATA;
 constexpr unsigned GPIO_EL_SSI_CLOCK    = CFG_GPIO_EL_SSI_CLOCK;
 constexpr unsigned GPIO_INHIBIT         = CFG_GPIO_INHIBIT;
+constexpr bool     EL_SOURCE_MANUAL     = CFG_EL_SOURCE_MANUAL != 0;
+constexpr int32_t  EL_MANUAL_START_MDEG = CFG_EL_MANUAL_START_MDEG;
+constexpr int32_t  EL_MANUAL_SLEW_MDEG_PER_MS = CFG_EL_MANUAL_SLEW_MDEG_PER_MS;
 
 // Raw count offset of an angle: mdeg * 4096 * ratio / 360000 (rounded away
 // from zero, so the wrap checks below err on the safe side).
@@ -263,6 +278,16 @@ static_assert(AZ_ZERO_RAW + MdegToCounts(AZ_LIMIT_MIN_MDEG, AZ_RATIO) >= 0 &&
               AZ_ZERO_RAW + MdegToCounts(AZ_LIMIT_MAX_MDEG, AZ_RATIO) <= 16777215,
               "AZ_LIMIT window would contain the azimuth encoder's wrap point");
 static_assert(PITCH_SIGN == 1 || PITCH_SIGN == -1, "PITCH_SIGN must be +1 or -1");
+// Manual elevation (bench test build).
+static_assert(!EL_SOURCE_MANUAL || ZONE_INHIBIT,
+              "EL_SOURCE_MANUAL needs the zone build (make ZONE=1)");
+static_assert(!EL_SOURCE_MANUAL || !EL_SSI_SHARED_CLOCK,
+              "EL_SOURCE_MANUAL cannot use EL_SSI_SHARED_CLOCK (no elevation encoder is read)");
+static_assert(EL_MANUAL_START_MDEG >= EL_TRAVEL_MIN_MDEG && EL_MANUAL_START_MDEG <= EL_TRAVEL_MAX_MDEG,
+              "EL_MANUAL_START_MDEG must lie within the elevation travel");
+static_assert(EL_MANUAL_SLEW_MDEG_PER_MS >= 1 &&
+              MdegToCounts(EL_MANUAL_SLEW_MDEG_PER_MS, EL_RATIO) <= (int64_t)SSI_JUMP_MAX_COUNTS,
+              "EL_MANUAL_SLEW_MDEG_PER_MS must be at least 1 and within the SSI jump limit");
 static_assert(PITCH_OFFSET_RAD > -6.2832 && PITCH_OFFSET_RAD < 6.2832,
               "PITCH_OFFSET_RAD must be within +-2*pi");
 static_assert(GPIO_EL_SSI_DATA != GPIO_SSI_CLOCK && GPIO_EL_SSI_DATA != GPIO_SSI_DATA &&

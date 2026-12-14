@@ -37,6 +37,12 @@ PAIRS = [
     ("WHITE", "iorange", 3.0, "alert / refused symbol (graphic)"),
     ("WHITE", "iblue", 3.0, "event symbol (graphic)"),
     ("label", "alert", 4.5, "alert text"),
+    # manual elevation test build (add-manual-elevation-test-input 5.2)
+    ("WHITE", "iorange", 4.5, "TEST: manual elevation badge text (13 px bold)"),
+    ("label2", "fill", 4.5, "test build note next to the badge"),
+    ("orange", "card", 3.0, "test elevation target line on the map (graphic)"),
+    ("green", "card", 4.5, "test elevation result: applied"),
+    ("red", "card", 4.5, "test elevation result: refused / not sent"),
 ]
 
 

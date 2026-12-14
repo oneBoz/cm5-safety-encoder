@@ -8,6 +8,10 @@ OBJS = main.o kernel.o diag_psci.o diag_psci_probe.o safety_core.o hal_circle.o 
        $(CORE)/status_codec.o $(CORE)/types.o $(CORE)/ssi_frame.o $(CORE)/encoder_monitor.o \
        $(CORE)/ext_channel.o $(CORE)/cross_check.o $(CORE)/limit_monitor.o \
        $(CORE)/supervisor.o $(CORE)/monitor.o $(CORE)/log_format.o $(CORE)/text.o $(CORE)/zone.o
+# Manual elevation (bench test build only, EL_SOURCE=manual; checked below).
+ifeq ($(EL_SOURCE),manual)
+OBJS += $(CORE)/manual_el.o
+endif
 
 # Circle's clean only removes files in this directory; the core objects live in ../core.
 EXTRACLEAN = $(CORE)/*.o $(CORE)/*.d
@@ -64,6 +68,18 @@ endif
 #   make ZONE=1
 ifeq ($(ZONE),1)
 DEFINE += -DCFG_ZONE_INHIBIT=1
+endif
+# Bench test only (openspec add-manual-elevation-test-input): elevation from a
+# target set in the operator console instead of an encoder. Never for a real mount.
+#   make ZONE=1 EL_SOURCE=manual
+ifdef EL_SOURCE
+ifneq ($(EL_SOURCE),manual)
+$(error EL_SOURCE must be 'manual' (got '$(EL_SOURCE)'))
+endif
+ifneq ($(ZONE),1)
+$(error EL_SOURCE=manual needs ZONE=1)
+endif
+DEFINE += -DCFG_EL_SOURCE_MANUAL=1
 endif
 # Bench test position (notification only, core/config.h):
 #   make TEST_POS=3000 [TEST_POS_HYST=16]

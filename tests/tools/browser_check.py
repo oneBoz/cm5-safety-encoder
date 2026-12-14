@@ -108,6 +108,145 @@ class Cdp:
         return None
 
 
+def start_pair(tmpdir, key, board_port, http_port, board_args, name):
+    """A fake board with a serial-style log plus a bridge; returns (board, bridge, url, log)."""
+    log = os.path.join(tmpdir, name + ".log")
+    board = subprocess.Popen([str(FAKE), "--port", str(board_port), "--key", key, "--mode", "running",
+                              "--log", log] + board_args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+    bridge = subprocess.Popen([sys.executable, str(REPO / "tools" / "se_bridge.py"), "--port", str(http_port),
+                               "--board-host", "127.0.0.1", "--board-port", str(board_port), "--key", key,
+                               "--log", log], stdout=subprocess.PIPE, text=True)
+    url = bridge.stdout.readline().split("open ", 1)[1].strip()
+    return board, bridge, url, log
+
+
+def stop_pair(board, bridge):
+    bridge.terminate()
+    bridge.wait(timeout=5)
+    try:
+        board.stdin.write("quit\n")
+        board.stdin.flush()
+    except OSError:
+        pass
+    board.wait(timeout=5)
+
+
+def visible(c, id_):
+    return c.js(f"(function(){{var e=document.getElementById({json.dumps(id_)});"
+                f"return !!e && e.offsetParent!==null && !e.closest('[hidden]');}})()")
+
+
+def manual_el_checks(c, outdir, tmpdir, key):
+    """add-manual-elevation-test-input 5.2: the test elevation control on a
+    manual build (fake_board --zone 0 0 --el-source manual)."""
+    board, bridge, url, log = start_pair(tmpdir, key, BOARD_PORT + 1, HTTP_PORT + 1,
+                                         ["--zone", "0", "0", "--el-source", "manual"], "manual")
+    logtext = lambda: Path(log).read_text(errors="replace")
+    try:
+        c.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+        c.call("Page.navigate", url=url)
+        c.wait_for("!document.getElementById('ztest').hidden && document.getElementById('elin').max!==''", 5)
+        check("manual: badge shown", visible(c, "ztest") and c.text("ztest").strip().startswith("TEST: manual elevation"),
+              c.text("ztest")[:40])
+        check("manual: field and Set shown", visible(c, "elin") and visible(c, "elset"))
+        b = c.js("[document.getElementById('elin').min, document.getElementById('elin').max, document.getElementById('elin').step]")
+        check("manual: field bounded to the travel 0..90, step 0.1", b == ["0", "90", "0.1"], str(b))
+        check("manual: starts at +45.0°", c.text("zel") == "+45.0°", c.text("zel"))
+
+        def set_field(v):
+            c.js("document.getElementById('elres').textContent=''")
+            c.js(f"document.getElementById('elin').value='{v}'")
+            c.js("document.getElementById('elset').click()")
+            return c.wait_for("!/Sending/.test(document.getElementById('elres').textContent) && "
+                              "document.getElementById('elres').textContent.length>0", 3)
+
+        # spec "Set from the field"
+        n0 = logtext().count("TESTEL")
+        dt = set_field("30.0")
+        r = c.text("elres")
+        check("manual: 30.0 -> applied within 1 s", dt is not None and dt <= 1.0 and r.startswith("applied: target 30.000"),
+              f"{dt and round(dt, 2)} s: {r}")
+        time.sleep(0.3)
+        check("manual: one request sent", logtext().count("TESTEL") - n0 == 1, str(logtext().count("TESTEL") - n0))
+        mid = c.text("zel")
+        dt = c.wait_for("document.getElementById('zel').textContent==='+30.0°'", 2)
+        check("manual: cursor moves to +30.0° (about 0.5 s at 30°/s)", dt is not None, f"mid {mid}, then {c.text('zel')}")
+        cy = c.js("+document.getElementById('zcur').getAttribute('cy')")
+        ty = c.js("+document.getElementById('ztgt').getAttribute('y1')")
+        check("manual: target line shown at the cursor's elevation",
+              c.js("document.getElementById('ztgt').getAttribute('visibility')") == "visible" and abs(cy - ty) < 1.0,
+              f"cursor y {cy}, line y {ty}")
+        c.shot(outdir / "console-manual-el-light.png")
+
+        # spec "Board rejects the target": the field's bounds stop it first
+        n0 = logtext().count("TESTEL")
+        c.js("document.getElementById('elin').value='95'")
+        c.js("document.getElementById('elset').click()")
+        time.sleep(0.4)
+        r = c.text("elres")
+        check("manual: 95 -> not sent, travel explained", r.startswith("Not sent") and "0.0° to 90.0°" in r, r)
+        check("manual: 95 never reached the board", logtext().count("TESTEL") == n0)
+        # ... and if sent anyway (bounds removed), the board refuses and the cursor stays
+        c.js("document.getElementById('elin').removeAttribute('max')")
+        set_field("95")
+        r = c.text("elres")
+        check("manual: 95 sent directly -> out-of-bounds shown", r.startswith("out-of-bounds") and "stays 30.000" in r, r)
+        time.sleep(0.5)
+        check("manual: cursor does not move", c.text("zel") == "+30.0°", c.text("zel"))
+
+        # click a row: its centre (row 60 -> 60.5°)
+        pt = c.js("""(function(){var f=document.querySelector('#zmap .zframe');f.scrollIntoView({block:'center'});
+                     var r=f.getBoundingClientRect();return [r.left+r.width*0.5, r.bottom-(60.5/90)*r.height];})()""")
+        time.sleep(0.2)
+        c.js("document.getElementById('elres').textContent=''")
+        for t in ("mouseMoved", "mousePressed", "mouseReleased"):
+            c.call("Input.dispatchMouseEvent", type=t, x=pt[0], y=pt[1], button="left", clickCount=1)
+        c.wait_for("/^applied/.test(document.getElementById('elres').textContent)", 2)
+        check("manual: click a row -> its centre is set", c.text("elres").startswith("applied: target 60.500")
+              and c.js("document.getElementById('elin').value") == "60.5", c.text("elres"))
+        dt = c.wait_for("document.getElementById('zel').textContent==='+60.5°'", 3)
+        check("manual: cursor follows to +60.5°", dt is not None, c.text("zel"))
+
+        dt = c.wait_for("/Test elevation set to 60.5°/.test(document.getElementById('events').textContent)", 2.5)
+        ev = c.text("events")
+        check("manual: events list the sets and the test build",
+              dt is not None and "Test elevation set to 30°" in ev and "Test elevation 95° refused: out-of-bounds" in ev
+              and "Test build: elevation is manual" in ev, ev[:120])
+        small = c.js("""['elin','elset'].map(i=>{var r=document.getElementById(i).getBoundingClientRect();return [i,r.width,r.height]})
+                        .filter(x=>x[1]<44||x[2]<44)""")
+        check("manual: field and Set >= 44 x 44 px", not small, str(small))
+        c.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
+        time.sleep(0.4)
+        c.js("window.scrollTo(0,0)")
+        c.shot(outdir / "console-manual-el-dark.png")
+        c.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+    finally:
+        stop_pair(board, bridge)
+
+
+def plain_zone_checks(c, outdir, tmpdir, key):
+    """add-manual-elevation-test-input 5.2, spec "Control hidden on a normal
+    build": a plain zone board shows no badge and no control."""
+    board, bridge, url, log = start_pair(tmpdir, key, BOARD_PORT + 2, HTTP_PORT + 2, ["--zone", "0", "40"], "zone")
+    try:
+        c.call("Page.navigate", url=url)
+        c.wait_for("!document.getElementById('zsec').hidden && document.getElementById('zel').textContent!=='—'", 5)
+        time.sleep(0.5)
+        check("zone build: zone panel shown", visible(c, "zmap"))
+        check("zone build: no badge, no control", not visible(c, "ztest") and not visible(c, "elform")
+              and not visible(c, "elres") and "TEST" not in c.js("document.body.innerText"))
+        check("zone build: map not clickable", "settable" not in (c.js("document.getElementById('zmap').getAttribute('class')") or ""))
+        code = c.js("""fetch('/api/test-el',{method:'POST',headers:{'X-SE-Token':location.hash.slice(1),
+                       'Content-Type':'application/json'},body:'{"deg":30}'}).then(r=>r.status)""")
+        check("zone build: POST /api/test-el -> 409", code == 409, str(code))
+        time.sleep(0.3)
+        check("zone build: nothing reached the board",
+              c.text("notapplied") == "0" and "TESTEL" not in Path(log).read_text(errors="replace"), c.text("notapplied"))
+        c.shot(outdir / "console-zone-no-test-control.png")
+    finally:
+        stop_pair(board, bridge)
+
+
 def main(outdir):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -255,6 +394,10 @@ def main(outdir):
         time.sleep(0.3)
         c.shot(outdir / "console-tripped-greyscale.png")
         c.js("document.documentElement.style.filter=''")
+
+        # ---------------------------------------------------------- manual elevation (test build)
+        manual_el_checks(c, outdir, tmp.name, key)
+        plain_zone_checks(c, outdir, tmp.name, key)
     finally:
         chrome.terminate()
         bridge.terminate()

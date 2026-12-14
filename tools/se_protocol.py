@@ -25,6 +25,7 @@ REASONS = ["none", "power-up", "under-limit", "over-limit", "encoder-fault", "ex
 TOL_RESULTS = ["applied", "out-of-bounds", "running", "bad-boot-id", "replay", "bad-parameter",
                "timeout"]
 PARAM_CROSS_TOL = 1
+PARAM_TEST_EL = 2      # manual elevation target, int32 mdeg (EL_SOURCE=manual builds)
 
 XREQ = struct.Struct(">4sB3xI")
 XRSP_HEAD = struct.Struct(">4sBBBBIIIiiII8s")      # bytes 0..43
@@ -118,7 +119,7 @@ def decode_zone_block(block):
         return None
     inside = bool(zflags & 0x04)
     return dict(el_trusted=bool(zflags & 0x02), cell=[col, row] if inside else None,
-                inhibit=bool(zflags & 0x08),
+                inhibit=bool(zflags & 0x08), el_manual=bool(zflags & 0x10),
                 cause=ZONE_CAUSES[cause] if cause < len(ZONE_CAUSES) else f"?{cause}",
                 az_deg=az / 1000, el_deg=el / 1000, el_position=el_pos,
                 map_sha=sha.decode("ascii", "replace"),
@@ -128,7 +129,8 @@ def decode_zone_block(block):
 # ------------------------------------------------------------------ tolerance
 
 def encode_xset(key, boot_id, counter, value_urad, param=PARAM_CROSS_TOL):
-    body = XSET_BODY.pack(b"XSET", 1, param, 0, boot_id, counter, value_urad)
+    # The value is u32 on the wire; parameter 2 sends a signed int32 (two's complement).
+    body = XSET_BODY.pack(b"XSET", 1, param, 0, boot_id, counter, value_urad & 0xFFFFFFFF)
     return body + hmac.new(key, body, hashlib.sha256).digest()
 
 
@@ -144,7 +146,8 @@ def decode_xsak(data, key):
         raise ProtocolError(f"bad magic/version {magic!r}/{ver}")
     return dict(result=TOL_RESULTS[result] if result < len(TOL_RESULTS) else f"?{result}",
                 result_code=result, boot_id=boot, counter=counter, tolerance=active / 1e6,
-                tolerance_urad=active, generation=gen)
+                tolerance_urad=active, generation=gen,
+                value_i32=active - (1 << 32) if active & 0x80000000 else active)
 
 
 def rad_to_urad(rad):
@@ -213,6 +216,14 @@ class Client:
     def set_tolerance(self, value_urad, retries=3, boot_id=None):
         """Sends XSET; returns the decoded XSAK dict. Each retry uses a fresh
         counter. Raises ProtocolError if no authentic reply arrives."""
+        return self._set(PARAM_CROSS_TOL, value_urad, retries, boot_id)
+
+    def set_test_el(self, mdeg, retries=3, boot_id=None):
+        """Sets the manual elevation target (EL_SOURCE=manual builds only).
+        The XSAK's value_i32 is the target in mdeg."""
+        return self._set(PARAM_TEST_EL, int(mdeg), retries, boot_id)
+
+    def _set(self, param, value, retries, boot_id):
         if self.key is None:
             raise ProtocolError("no key loaded")
         if boot_id is None:
@@ -231,7 +242,7 @@ class Client:
                     return None
                 return r if r["counter"] == counter else None
 
-            r = self._exchange(encode_xset(self.key, boot_id, counter, value_urad), accept,
+            r = self._exchange(encode_xset(self.key, boot_id, counter, value, param), accept,
                                self.timeout)
             if r is not None:
                 return r

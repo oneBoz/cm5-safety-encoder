@@ -65,7 +65,7 @@ size_t FormatEvent(const MonitorEvent &e, char *buf, size_t cap) {
     return t.Len();
 }
 
-size_t FormatStatus(const StatusSnapshot &s, uint64_t nowUs, char *buf, size_t cap) {
+size_t FormatStatus(const StatusSnapshot &s, uint64_t nowUs, char *buf, size_t cap, bool elManual) {
     TextBuf t(buf, cap);
     t.Timestamp(nowUs).Str(" STATUS ");
     if (s.tripped) t.Str("tripped: ").Str(TripReasonName(s.reason));
@@ -88,6 +88,7 @@ size_t FormatStatus(const StatusSnapshot &s, uint64_t nowUs, char *buf, size_t c
         if (s.cellInside) t.U32(s.cellC).Ch(',').U32(s.cellR); else t.Str("none");
         t.Str(" inhibit=").U32(s.inhibit ? 1 : 0).Str(" cause=")
             .Str(ZoneCauseName((ZoneCause)s.zoneCause)).Str(" map=").Str(s.mapSha16);
+        if (elManual) t.Str(" el_src=manual");
     }
     return t.Len();
 }
@@ -130,6 +131,31 @@ size_t FormatTolChange(uint64_t timeUs, uint32_t requestedUrad, const TolChange 
         t.Str(" not applied: ").Str(TolResultName(c.result)).Str(" (active ");
         rad(c.activeUrad);
         t.Ch(')');
+    }
+    return t.Len();
+}
+
+size_t FormatTestBuildLine(int32_t startMdeg, int32_t slewMdegPerMs, char *buf, size_t cap) {
+    TextBuf t(buf, cap);
+    t.Str("TEST BUILD: elevation is manual (start ").Fixed(startMdeg / 1000.0, 3)
+        .Str(" deg, slew ").Fixed(slewMdegPerMs, 3, false).Str(" deg/s)");   // mdeg/ms == deg/s
+    return t.Len();
+}
+
+size_t FormatTestEl(uint64_t timeUs, TolResult r, int32_t requestedMdeg, int32_t targetMdeg,
+                    uint32_t generation, const uint8_t ip[4], char *buf, size_t cap) {
+    TextBuf t(buf, cap);
+    auto from = [&t, ip]() {
+        t.Str(" from ").U32(ip[0]).Ch('.').U32(ip[1]).Ch('.').U32(ip[2]).Ch('.').U32(ip[3]);
+    };
+    t.Timestamp(timeUs).Str(" TESTEL ");
+    if (r == TolResult::Applied) {
+        t.Str("target=").Fixed(targetMdeg / 1000.0, 3).Str(" gen=").U32(generation);
+        from();
+    } else {
+        t.Str("request ").Fixed(requestedMdeg / 1000.0, 3);
+        from();
+        t.Str(" not applied: ").Str(TolResultName(r)).Str(" (target ").Fixed(targetMdeg / 1000.0, 3).Ch(')');
     }
     return t.Len();
 }

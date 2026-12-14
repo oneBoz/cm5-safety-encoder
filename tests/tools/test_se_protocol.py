@@ -81,8 +81,30 @@ class XsetAgainstCpp(unittest.TestCase):
         out = subprocess.run([str(HARNESS), TEST_KEY.hex(), bad.hex()], capture_output=True, text=True)
         self.assertTrue(out.stdout.startswith("FAIL"))
 
+    @unittest.skipUnless(HARNESS.exists(), "build with: make -C tests pytools")
+    def test_cpp_parser_accepts_test_el_negative(self):
+        # add-manual-elevation-test-input: parameter 2 carries a signed int32 in mdeg.
+        m = sp.encode_xset(TEST_KEY, 7, 9, -20000, sp.PARAM_TEST_EL)
+        out = subprocess.run([str(HARNESS), TEST_KEY.hex(), m.hex()], capture_output=True, text=True)
+        self.assertEqual(out.stdout.split(), ["OK", "2", "7", "9", str(-20000 & 0xFFFFFFFF)])
+        bad = bytearray(m)
+        bad[5] = sp.PARAM_CROSS_TOL   # the parameter byte is signed too
+        out = subprocess.run([str(HARNESS), TEST_KEY.hex(), bad.hex()], capture_output=True, text=True)
+        self.assertTrue(out.stdout.startswith("FAIL"))
+
 
 class Misc(unittest.TestCase):
+    def test_test_el_xsak_value_and_zone_flag(self):
+        # add-manual-elevation-test-input: the XSAK value is the signed target; flag 0x10.
+        import hashlib, hmac
+        body = sp.XSAK_BODY.pack(b"XSAK", 1, 0, 0, 7, 9, -20000 & 0xFFFFFFFF, 4)
+        r = sp.decode_xsak(body + hmac.new(TEST_KEY, body, hashlib.sha256).digest(), TEST_KEY)
+        self.assertEqual((r["result"], r["value_i32"], r["generation"]), ("applied", -20000, 4))
+        block = sp.XRSP_V4_ZONE.pack(0x13, 0, 1, 2, 0, 0, 45000, 512, b"0" * 16, 0, 0)
+        self.assertTrue(sp.decode_zone_block(block)["el_manual"])
+        block = sp.XRSP_V4_ZONE.pack(0x03, 0, 1, 2, 0, 0, 45000, 512, b"0" * 16, 0, 0)
+        self.assertFalse(sp.decode_zone_block(block)["el_manual"])
+
     def test_counter_strictly_increasing(self):
         c = sp.Counter()
         vals = [c.next() for _ in range(1000)]

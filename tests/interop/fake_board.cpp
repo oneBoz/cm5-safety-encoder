@@ -22,14 +22,21 @@
 // block and STATUS lines the zone tail. Extra stdin commands:
 //   az DEG / el DEG  slew there at 50 deg/s (the external channel follows)
 //   elbad 1|0        elevation encoder unplugged / plugged back in
+// --el-source manual (with --zone; add-manual-elevation-test-input) acts as the
+// `make ZONE=1 EL_SOURCE=manual` build: elevation comes from core/manual_el,
+// set by signed XSET parameter 2; flag 0x10, el_src=manual and the TEST BUILD
+// and TESTEL lines as the firmware writes them. `el DEG` is then ignored.
 // Safety-cycle time is virtual (exactly 1 ms per cycle, paced by the wall
 // clock), so the Mac's scheduler cannot cause overrun trips. Log lines match
 // the firmware's.
 #include "core/log_format.h"
+#include "core/manual_el.h"
+#include "core/ssi_frame.h"
 #include "core/monitor.h"
 #include "core/status_codec.h"
 #include "core/text.h"
 #include "firmware/shared.h"
+#include "firmware/shared_state.h"
 #include "firmware/tol_exchange.h"
 #include "firmware/zone_map.h"
 #include "../fakes.h"
@@ -82,6 +89,7 @@ struct Shared {
     std::atomic<bool> answering{true};
     std::atomic<double> azTarget{0.0}, elTarget{0.0};   // --zone: pointing, deg
     std::atomic<bool> elBad{false};
+    se::SeqlockMailbox<se::TestElBox> testElTarget;     // --el-source manual
 };
 
 // --zone: raw encoder count for an angle, with the core/config.h calibration.
@@ -90,7 +98,7 @@ uint32_t RawAt(double deg, int64_t zero, int64_t ratio) {
     return (uint32_t)(int64_t)(c < 0 ? c - 0.5 : c + 0.5);
 }
 
-void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, bool zone) {
+void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, bool zone, bool manualEl) {
     se::MonitorParams mp;
     mp.limits = limits;
     mp.zoneEnabled = zone;
@@ -99,6 +107,8 @@ void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, 
     double az = sh.azTarget.load(), el = sh.elTarget.load();
     const double SLEW = 0.05;     // deg per 1 ms cycle: 50 deg/s
     se::TolApplier tol;
+    se::ManualElSource manual;
+    uint32_t manualGen = 0;
     uint32_t cycles = 0;
     uint64_t now = 1000000;
     uint32_t heartbeat = 0, lastAck = 0;
@@ -127,6 +137,16 @@ void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, 
             uint32_t azRaw = RawAt(az, mp.azZeroRaw, mp.azRatio), elRaw = RawAt(el, mp.elZeroRaw, mp.elRatio);
             in.ssi = setest::CleanFrame(azRaw);
             in.ssiEl = sh.elBad.load() ? setest::UnpluggedFrame() : setest::CleanFrame(elRaw);
+            if (manualEl) {   // as firmware/manual_el_port.h
+                se::TestElBox b;
+                if (sh.testElTarget.Read(&b, 3) && b.generation != manualGen) {
+                    manualGen = b.generation;
+                    manual.SetTarget(b.mdeg);
+                }
+                manual.Step();
+                manual.Frame(&in.ssiEl);
+                elRaw = se::DecodeSsiFrame(in.ssiEl).position;
+            }
             in.ext.yaw = se::SsiAngle(azRaw) + sh.distance.load();
             in.ext.pitch = se::SsiAngle(elRaw);
         }
@@ -152,7 +172,7 @@ void SafetyLoop(Shared &sh, bool autoAck, uint32_t pos, se::LimitParams limits, 
             Log(buf);
         }
         if (++cycles % 1000 == 0) {           // once per second, like the firmware
-            se::FormatStatus(out.snapshot, (uint64_t)out.snapshot.uptimeMs * 1000, buf, sizeof buf);
+            se::FormatStatus(out.snapshot, (uint64_t)out.snapshot.uptimeMs * 1000, buf, sizeof buf, manualEl);
             Log(buf);
         }
     }
@@ -176,7 +196,7 @@ int main(int argc, char **argv) {
     uint32_t pos = 100000;                 // inside the default window
     se::LimitParams limits;
     const char *logPath = nullptr;
-    bool zone = false;
+    bool zone = false, manualEl = false;
     double az0 = 0.0, el0 = 0.0;
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string a = argv[i];
@@ -198,7 +218,18 @@ int main(int argc, char **argv) {
             el0 = std::atof(argv[i + 2]);
             i++;
         }
+        else if (a == "--el-source") {
+            if (std::string(argv[i + 1]) != "manual") {
+                std::fprintf(stderr, "--el-source must be 'manual'\n");
+                return 2;
+            }
+            manualEl = true;
+        }
         else { std::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
+    }
+    if (manualEl && !zone) {
+        std::fprintf(stderr, "--el-source manual needs --zone\n");
+        return 2;
     }
     if (logPath && !(g_logFile = std::fopen(logPath, "a"))) {
         std::perror(logPath);
@@ -215,9 +246,19 @@ int main(int argc, char **argv) {
         const se::ZoneMap &zm = se::zonemap::Map();
         se::FormatZoneMapLine(&zm, se::ZoneMapHashOk(zm), line, sizeof line);
         LogFrom("kernel", line);
-        std::snprintf(line, sizeof line, "zone inhibit: el SSI data GPIO%u, clock GPIO%u; inhibit GPIO%u; "
-                      "az window [%d, %d] mdeg (fake board)", se::cfg::GPIO_EL_SSI_DATA, se::cfg::GPIO_EL_SSI_CLOCK,
-                      se::cfg::GPIO_INHIBIT, (int)se::cfg::AZ_LIMIT_MIN_MDEG, (int)se::cfg::AZ_LIMIT_MAX_MDEG);
+        if (manualEl) {
+            std::snprintf(line, sizeof line, "zone inhibit: el from the console (no SSI); inhibit GPIO%u; "
+                          "az window [%d, %d] mdeg (fake board)", se::cfg::GPIO_INHIBIT,
+                          (int)se::cfg::AZ_LIMIT_MIN_MDEG, (int)se::cfg::AZ_LIMIT_MAX_MDEG);
+            LogFrom("kernel", line);
+            se::FormatTestBuildLine(se::cfg::EL_MANUAL_START_MDEG, se::cfg::EL_MANUAL_SLEW_MDEG_PER_MS, line,
+                                    sizeof line);
+        } else {
+            std::snprintf(line, sizeof line, "zone inhibit: el SSI data GPIO%u, clock GPIO%u; inhibit GPIO%u; "
+                          "az window [%d, %d] mdeg (fake board)", se::cfg::GPIO_EL_SSI_DATA,
+                          se::cfg::GPIO_EL_SSI_CLOCK, se::cfg::GPIO_INHIBIT, (int)se::cfg::AZ_LIMIT_MIN_MDEG,
+                          (int)se::cfg::AZ_LIMIT_MAX_MDEG);
+        }
         LogFrom("kernel", line);
     }
     std::snprintf(line, sizeof line, "boot id %08X (fake board, 0 hardware random words, 0 samples)", bootId);
@@ -227,7 +268,7 @@ int main(int argc, char **argv) {
     sh.distance = distance;
     sh.azTarget = az0;
     sh.elTarget = el0;
-    std::thread safety(SafetyLoop, std::ref(sh), running, pos, limits, zone);
+    std::thread safety(SafetyLoop, std::ref(sh), running, pos, limits, zone, manualEl);
     std::thread input([] {
         std::string cmd;
         while (std::cin >> cmd) {
@@ -255,7 +296,8 @@ int main(int argc, char **argv) {
     timeval tv{0, 100000};
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     std::snprintf(line, sizeof line, "fake_board: UDP 127.0.0.1:%d, boot id %08X, mode %s, distance %.6f%s",
-                  port, bootId, running ? "running" : "tripped", distance, zone ? ", zone" : "");
+                  port, bootId, running ? "running" : "tripped", distance,
+                  manualEl ? ", zone, manual el" : zone ? ", zone" : "");
     {   // banner on stdout only (tests wait for it), not in the serial log
         std::lock_guard<std::mutex> lk(g_logMutex);
         std::printf("%s\n", line);
@@ -267,7 +309,9 @@ int main(int argc, char **argv) {
     statusLimits.limitMax = (uint32_t)limits.limitMax;
     se::StatusResponder responder(100, statusLimits);
     auto lastDiag = std::chrono::steady_clock::now();
-    se::SetGuard guard(bootId, key, 32);
+    se::SetGuard guard(bootId, key, 32, 10, se::cfg::CROSS_TOL_MIN_URAD, se::cfg::CROSS_TOL_MAX_URAD, manualEl);
+    int32_t testElMdeg = se::cfg::EL_MANUAL_START_MDEG;
+    uint32_t testElGen = 0;
     se::TolRequester requester;
     const char build[8] = {'F', 'A', 'K', 'E', 'B', 'R', 'D', '1'};
     auto start = std::chrono::steady_clock::now();
@@ -302,6 +346,22 @@ int main(int argc, char **argv) {
                 LogFrom("status", line);
                 continue;
             }
+            if (manualEl && d.req.param == se::XSET_PARAM_TEST_EL) {   // as StatusServerTask::HandleTestEl
+                se::TolResult r = d.result;
+                if (d.action == se::SetGuard::Action::ApplyLocal) {
+                    r = se::TolResult::Applied;
+                    testElMdeg = (int32_t)d.req.valueUrad;
+                    sh.testElTarget.Write(se::TestElBox{testElMdeg, ++testElGen});
+                }
+                uint8_t ack[se::XSAK_SIZE];
+                se::BuildXsak(se::XsakReply{r, bootId, d.req.counter, (uint32_t)testElMdeg, testElGen}, key, 32,
+                              ack);
+                sendto(s, ack, sizeof ack, 0, (sockaddr *)&from, fl);
+                se::FormatTestEl((uint64_t)snap.uptimeMs * 1000, r, (int32_t)d.req.valueUrad, testElMdeg, testElGen,
+                                 ip, line, sizeof line);
+                Log(line);
+                continue;
+            }
             se::TolChange c{d.result, snap.activeTolUrad, snap.activeTolUrad, snap.tolGeneration};
             if (d.action == se::SetGuard::Action::Forward) {
                 uint32_t seq = requester.Post(sh.tolRequest, d.req.valueUrad);
@@ -321,7 +381,7 @@ int main(int argc, char **argv) {
             Log(line);
             continue;
         }
-        size_t len = responder.Handle(req, (size_t)n, snap, build, se::StatusExtras{bootId, guard.NotApplied()},
+        size_t len = responder.Handle(req, (size_t)n, snap, build, se::StatusExtras{bootId, guard.NotApplied(), manualEl},
                                       nowUs(), rsp);
         if (len) sendto(s, rsp, len, 0, (sockaddr *)&from, fl);
     }

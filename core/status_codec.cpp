@@ -139,7 +139,7 @@ void BuildXrspV4(const StatusSnapshot &s, uint32_t requestId, const char buildId
     for (size_t i = 80; i < XRSP_V4_HASHED_BYTES; i++) out[i] = 0;
     if (s.zoneEnabled) {
         out[80] = (uint8_t)(0x01 | (s.elTrusted ? 0x02 : 0) | (s.cellInside ? 0x04 : 0) |
-                            (s.inhibit ? 0x08 : 0));
+                            (s.inhibit ? 0x08 : 0) | (x.elManual ? 0x10 : 0));
         out[81] = s.zoneCause;
         out[82] = (uint8_t)(s.cellC >> 8); out[83] = (uint8_t)s.cellC;
         out[84] = (uint8_t)(s.cellR >> 8); out[85] = (uint8_t)s.cellR;
@@ -265,8 +265,10 @@ bool ParseXsak(const uint8_t *data, size_t len, const uint8_t *key, size_t keyLe
 }
 
 SetGuard::SetGuard(uint32_t bootId, const uint8_t *key, size_t keyLen, uint32_t maxPerWindow,
-                   uint32_t minUrad, uint32_t maxUrad)
+                   uint32_t minUrad, uint32_t maxUrad, bool testEl, int32_t elMinMdeg,
+                   int32_t elMaxMdeg)
     : m_bootId(bootId), m_key(key), m_keyLen(keyLen), m_min(minUrad), m_max(maxUrad),
+      m_testEl(testEl), m_elMin(elMinMdeg), m_elMax(elMaxMdeg),
       m_rate(maxPerWindow, WINDOW_US) {}
 
 SetGuard::Decision SetGuard::Check(const uint8_t *data, size_t len, uint64_t nowUs) {
@@ -294,7 +296,14 @@ SetGuard::Decision SetGuard::Check(const uint8_t *data, size_t len, uint64_t now
         // Authenticated, current boot, fresh counter: the counter is consumed
         // whatever happens next, so this datagram can never be used again.
         m_highest = d.req.counter;
-        if (d.req.param != XSET_PARAM_CROSS_TOL) {
+        if (d.req.param == XSET_PARAM_TEST_EL && m_testEl) {
+            int32_t mdeg = (int32_t)d.req.valueUrad;   // two's complement
+            if (mdeg >= m_elMin && mdeg <= m_elMax) {
+                d.action = Action::ApplyLocal;
+                return d;
+            }
+            d.result = TolResult::OutOfBounds;
+        } else if (d.req.param != XSET_PARAM_CROSS_TOL) {
             d.result = TolResult::BadParameter;
         } else if (d.req.valueUrad < m_min || d.req.valueUrad > m_max) {
             d.result = TolResult::OutOfBounds;

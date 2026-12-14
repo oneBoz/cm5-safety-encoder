@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "core/config.h"
 #include "core/monitor.h"
 #include "core/types.h"
 #include "core/zone.h"
@@ -27,13 +28,24 @@ size_t FormatZoneMapLine(const ZoneMap *m, bool hashOk, char *buf, size_t cap);
 // Periodic status line, e.g.
 //   "[    5.000000] STATUS running pos=150000 yaw=+0.500000 pitch=+0.100000
 //    ssi_bad=0 ext_rej=0 cyc_max=42us"
-size_t FormatStatus(const StatusSnapshot &s, uint64_t nowUs, char *buf, size_t cap);
+// A manual-elevation build (elManual) appends " el_src=manual" to the zone tail.
+size_t FormatStatus(const StatusSnapshot &s, uint64_t nowUs, char *buf, size_t cap,
+                    bool elManual = cfg::EL_SOURCE_MANUAL);
 
 // Log line for a tolerance set request that passed authentication, e.g.
 //   "[   12.345678] TOL 0.100000 -> 0.050000 rad (gen 1) from 192.168.2.44"
 //   "[   12.345678] TOL request 0.200000 rad from 192.168.2.44 not applied: running (active 0.100000)"
 size_t FormatTolChange(uint64_t timeUs, uint32_t requestedUrad, const TolChange &c,
                        const uint8_t ip[4], char *buf, size_t cap);
+
+// Manual elevation build (add-manual-elevation-test-input). Boot warning:
+//   "TEST BUILD: elevation is manual (start +45.000 deg, slew 30.000 deg/s)"
+size_t FormatTestBuildLine(int32_t startMdeg, int32_t slewMdegPerMs, char *buf, size_t cap);
+// A target request that passed authentication, e.g.
+//   "[   12.345678] TESTEL target=+30.000 gen=1 from 192.168.2.44"
+//   "[   12.345678] TESTEL request +95.000 from 192.168.2.44 not applied: out-of-bounds (target +30.000)"
+size_t FormatTestEl(uint64_t timeUs, TolResult r, int32_t requestedMdeg, int32_t targetMdeg,
+                    uint32_t generation, const uint8_t ip[4], char *buf, size_t cap);
 
 } // namespace se
 

@@ -242,6 +242,163 @@ class OtherBootTest(unittest.TestCase):
                 br.wait(timeout=5)
 
 
+class _BoardAndBridge:
+    """A fake board (extra args) plus a bridge, for one test class."""
+
+    @classmethod
+    def start(cls, board_port, http_port, board_args):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.key = os.path.join(cls.tmp.name, "key.bin")
+        with open(cls.key, "wb") as f:
+            f.write(os.urandom(32))
+        cls.log = os.path.join(cls.tmp.name, "serial.log")
+        cls.board_port, cls.http_port = board_port, http_port
+        cls.board = subprocess.Popen([str(FAKE), "--port", str(board_port), "--key", cls.key, "--mode", "running",
+                                      "--log", cls.log] + board_args,
+                                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        cls.bridge = subprocess.Popen([sys.executable, str(BRIDGE), "--port", str(http_port), "--board-host",
+                                       "127.0.0.1", "--board-port", str(board_port), "--key", cls.key,
+                                       "--log", cls.log], stdout=subprocess.PIPE, text=True)
+        cls.token = cls.bridge.stdout.readline().split("#", 1)[1].strip()
+        time.sleep(0.3)
+
+    @classmethod
+    def stop(cls):
+        cls.bridge.terminate()
+        cls.bridge.wait(timeout=5)
+        cls.board.stdin.write("quit\n")
+        cls.board.stdin.flush()
+        cls.board.wait(timeout=5)
+        cls.tmp.cleanup()
+
+    def call(self, method, path, body=None, origin=True, raw=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.http_port, timeout=5)
+        h = {"X-SE-Token": self.token, "Host": f"127.0.0.1:{self.http_port}"}
+        data = raw if raw is not None else (json.dumps(body) if body is not None else None)
+        if data is not None:
+            h["Content-Type"] = "application/json"
+            if origin:
+                h["Origin"] = f"http://127.0.0.1:{self.http_port}"
+        c.request(method, path, body=data, headers=h)
+        r = c.getresponse()
+        out = (r.status, json.loads(r.read()))
+        c.close()
+        return out
+
+    def board_client(self):
+        sys.path.insert(0, str(REPO / "tools"))
+        import se_protocol as sp
+        with open(self.key, "rb") as f:
+            key = f.read()
+        return sp, sp.Client("127.0.0.1", self.board_port, key=key)
+
+
+@unittest.skipUnless(FAKE.exists(), "build with: make -C tests fake-board")
+class ManualElBridgeTest(_BoardAndBridge, unittest.TestCase):
+    """add-manual-elevation-test-input 5.1: POST /api/test-el against the
+    manual-elevation fake board (make ZONE=1 EL_SOURCE=manual on the board)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start(15203, 18772, ["--zone", "0", "0", "--el-source", "manual"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stop()
+
+    def test_test_el(self):
+        # spec "No status yet": nothing has asked the board for status, so the
+        # bridge does not know the build and sends nothing
+        code, r = self.call("POST", "/api/test-el", {"deg": 30})
+        self.assertEqual(code, 409, r)
+        self.assertIn("no status", r["error"])
+
+        code, s = self.call("GET", "/api/status")
+        self.assertEqual(code, 200, s)
+        self.assertTrue(s["zone"]["el_manual"])
+        self.assertEqual(s["set_not_applied"], 0)
+        self.assertAlmostEqual(s["zone"]["el_deg"], 45.0, places=2)    # the start angle
+
+        # the usual POST checks apply
+        self.assertEqual(self.call("POST", "/api/test-el", {"deg": 30}, origin=False)[0], 403)
+        for bad in ('{"deg": "abc"}', '{"deg": true}', '{"value": 30}', '{"deg": NaN}', '{"deg": 1e9}', 'nope'):
+            self.assertEqual(self.call("POST", "/api/test-el", raw=bad)[0], 400, bad)
+
+        # spec "Set from the field", at the API level
+        code, r = self.call("POST", "/api/test-el", {"deg": 30})
+        self.assertEqual(code, 200, r)
+        self.assertEqual((r["result"], r["value_i32"], r["target_deg"]), ("applied", 30000, 30.0))
+        gen = r["generation"]
+        self.assertGreaterEqual(gen, 1)
+        t0 = time.monotonic()
+        el = None
+        count = 360.0 / 4096                          # one elevation count (12 bits a turn, EL_RATIO 1)
+        while time.monotonic() - t0 < 3.0:            # 15 deg at 30 deg/s: 0.5 s
+            el = self.call("GET", "/api/status")[1]["zone"]["el_deg"]
+            if abs(el - 30.0) <= count / 2:
+                break
+            time.sleep(0.1)
+        self.assertAlmostEqual(el, 30.0, delta=count / 2)   # the nearest count to 30 deg
+
+        # fractional degrees round to the nearest mdeg
+        code, r = self.call("POST", "/api/test-el", {"deg": 12.3456})
+        self.assertEqual((code, r["result"], r["value_i32"], r["generation"]), (200, "applied", 12346, gen + 1))
+
+        # spec "Board rejects the target": the board decides; target and generation stay
+        code, r = self.call("POST", "/api/test-el", {"deg": 95})
+        self.assertEqual(code, 200, r)
+        self.assertEqual((r["result"], r["value_i32"], r["generation"]), ("out-of-bounds", 12346, gen + 1))
+        self.assertAlmostEqual(r["target_deg"], 12.346)
+
+        # the events list shows the TEST BUILD line and the TESTEL lines
+        t0 = time.monotonic()
+        titles = []
+        while time.monotonic() - t0 < 2.0:
+            titles = [e["title"] for e in self.call("GET", "/api/events")[1]["events"]]
+            if "Test elevation 95° refused: out-of-bounds" in titles:
+                break
+            time.sleep(0.1)
+        self.assertIn("Test build: elevation is manual", titles)
+        self.assertIn("Test elevation set to 30°", titles)
+        self.assertIn("Test elevation set to 12.346°", titles)
+        self.assertIn("Test elevation 95° refused: out-of-bounds", titles)
+        self.assertTrue(self.call("GET", "/api/events")[1]["test_build"])
+
+        # tolerance changes still work and share the replay counter
+        code, r = self.call("POST", "/api/tol", {"value": 0.06})
+        self.assertEqual((code, r["result"]), (200, "applied"))
+
+
+@unittest.skipUnless(FAKE.exists(), "build with: make -C tests fake-board")
+class TestElRefusedOnZoneBuildTest(_BoardAndBridge, unittest.TestCase):
+    """add-manual-elevation-test-input 5.1, spec "Control hidden on a normal
+    build": a plain zone board (no flag 0x10) gets nothing from /api/test-el."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.start(15204, 18773, ["--zone", "0", "40"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stop()
+
+    def test_409_and_nothing_sent(self):
+        code, s = self.call("GET", "/api/status")
+        self.assertEqual(code, 200, s)
+        self.assertFalse(s["zone"]["el_manual"])
+        before = s["set_not_applied"]
+        code, r = self.call("POST", "/api/test-el", {"deg": 30})
+        self.assertEqual(code, 409, r)
+        self.assertIn("not a manual-elevation", r["error"])
+        self.assertEqual(self.call("GET", "/api/status")[1]["set_not_applied"], before)   # nothing arrived
+        # contrast: the same request sent straight to the board does arrive, and is refused there
+        sp, client = self.board_client()
+        self.assertEqual(client.set_test_el(30000)["result"], "bad-parameter")
+        self.assertEqual(self.call("GET", "/api/status")[1]["set_not_applied"], before + 1)
+        titles = [e["title"] for e in self.call("GET", "/api/events")[1]["events"]]
+        self.assertFalse(any(t.startswith("Test") for t in titles), titles)
+
+
 class LinkDownTest(unittest.TestCase):
     """Board powered off: the Mac's link drops and sendto raises OSError."""
 
@@ -386,6 +543,14 @@ class SerialStatusParseTest(unittest.TestCase):
         z = self.parse(head + line)["zone"]
         self.assertEqual((z["cell"], z["el_deg"], z["el_trusted"]), (None, None, False))
         self.assertIsNone(self.parse(SERIAL_HEAD + status_line(1.0))["zone"])  # single-axis build
+
+    def test_zone_status_el_src_manual(self):
+        """add-manual-elevation-test-input 5.1: el_src=manual ends a manual build's STATUS line."""
+        line = status_line(2.0, running=True).rstrip("\n") + (
+            " az=+0.0 el=+30.0 cell=300,30 inhibit=0 cause=none map=799f9bdd394345e5")
+        self.assertTrue(self.parse(SERIAL_HEAD + line + " el_src=manual\n")["zone"]["el_manual"])
+        self.assertFalse(self.parse(SERIAL_HEAD + line + "\n")["zone"]["el_manual"])
+        self.assertIsNone(self.parse(SERIAL_HEAD + line + " el_src=bogus\n"))   # unknown tail: not parsed
 
     def test_running_line_with_yaw(self):
         s = self.parse(SERIAL_HEAD + status_line(2.0, running=True))

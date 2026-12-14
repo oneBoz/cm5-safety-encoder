@@ -54,6 +54,12 @@ void StatusServerTask::HandleSet(CSocket &sock, const uint8_t *req, size_t len, 
         return;
     }
 
+#if CFG_EL_SOURCE_MANUAL
+    if (d.req.param == XSET_PARAM_TEST_EL) {
+        HandleTestEl(sock, d, from, port, ip, snap);
+        return;
+    }
+#endif
     TolChange c{d.result, snap.activeTolUrad, snap.activeTolUrad, snap.tolGeneration};
     if (d.action == SetGuard::Action::Forward) {
         c = ForwardAndWait(d.req.valueUrad, snap);
@@ -69,6 +75,29 @@ void StatusServerTask::HandleSet(CSocket &sock, const uint8_t *req, size_t len, 
     FormatTolChange((uint64_t)snap.uptimeMs * 1000, d.req.valueUrad, c, ip, line, sizeof line);
     CLogger::Get()->Write("safety", c.result == TolResult::Applied ? LogNotice : LogWarning, "%s", line);
 }
+
+#if CFG_EL_SOURCE_MANUAL
+// Manual elevation target (design D3): no core-1 apply rule, so core 0 applies
+// it and replies at once. The XSAK carries the target (int32 mdeg) and generation.
+void StatusServerTask::HandleTestEl(CSocket &sock, const SetGuard::Decision &d, const CIPAddress &from,
+                                    u16 port, const uint8_t ip[4], const StatusSnapshot &snap) {
+    TolResult r = d.result;
+    if (d.action == SetGuard::Action::ApplyLocal) {
+        r = TolResult::Applied;
+        m_testElMdeg = (int32_t)d.req.valueUrad;
+        g_Shared.testElTarget.Write(TestElBox{m_testElMdeg, ++m_testElGen});
+    }
+    uint8_t ack[XSAK_SIZE];
+    BuildXsak(XsakReply{r, m_guard.BootId(), d.req.counter, (uint32_t)m_testElMdeg, m_testElGen}, kTolKey,
+              sizeof kTolKey, ack);
+    sock.SendTo(ack, sizeof ack, 0, from, port);
+
+    char line[160];
+    FormatTestEl((uint64_t)snap.uptimeMs * 1000, r, (int32_t)d.req.valueUrad, m_testElMdeg, m_testElGen, ip,
+                 line, sizeof line);
+    CLogger::Get()->Write("safety", r == TolResult::Applied ? LogNotice : LogWarning, "%s", line);
+}
+#endif
 
 void StatusServerTask::Run() {
     CSocket sock(m_net, IPPROTO_UDP);
@@ -99,7 +128,7 @@ void StatusServerTask::Run() {
             HandleSet(sock, req, (size_t)n, from, port, box.s);
             continue;
         }
-        StatusExtras extras{m_guard.BootId(), m_guard.NotApplied()};
+        StatusExtras extras{m_guard.BootId(), m_guard.NotApplied(), cfg::EL_SOURCE_MANUAL};
         size_t len = m_responder.Handle(req, (size_t)n, box.s, cfg::BUILD_ID, extras,
                                         CTimer::GetClockTicks64(), rsp);
         if (len) sock.SendTo(rsp, (unsigned)len, 0, from, port);

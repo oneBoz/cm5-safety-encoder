@@ -32,6 +32,12 @@ def _rest(s):
     return s.strip()
 
 
+def _deg(s):
+    """"+30.000" -> "30", "-2.500" -> "-2.5": a logged angle without padding."""
+    v = float(s)
+    return f"{v:.3f}".rstrip("0").rstrip(".") if v != 0 else "0"
+
+
 # (pattern, kind, title(match), detail(match)); anchored on the message text.
 PATTERNS = [
     (re.compile(r"^TRIP (\S+)(.*)$"), "trip",
@@ -67,7 +73,20 @@ PATTERNS = [
      lambda m: "Zone: inhibit", lambda m: f"az {m.group(1)}° · el {m.group(2)}° · cell {m.group(3)}"),
     (re.compile(r"^ZONE clear az=(\S+) el=(\S+) cell=(\d+,\d+)$"), "zone-clear",
      lambda m: "Zone: clear", lambda m: f"az {m.group(1)}° · el {m.group(2)}° · cell {m.group(3)}"),
+    # manual elevation test build (openspec add-manual-elevation-test-input, D6)
+    (re.compile(r"^TESTEL target=([+-]\d+\.\d+) gen=(\d+) from (\S+)$"), "test-el",
+     lambda m: f"Test elevation set to {_deg(m.group(1))}°",
+     lambda m: f"generation {m.group(2)} · from {m.group(3)}"),
+    (re.compile(r"^TESTEL request ([+-]\d+\.\d+) from (\S+) not applied: (\S+) "
+                r"\(target ([+-]\d+\.\d+)\)$"), "test-el-refused",
+     lambda m: f"Test elevation {_deg(m.group(1))}° refused: {m.group(3)}",
+     lambda m: f"target {_deg(m.group(4))}° · from {m.group(2)}"),
 ]
+
+# Logged by the kernel before the boot id line; read_events turns it into an
+# event at board time 0 of that boot.
+TEST_BUILD_RE = re.compile(r"^TEST BUILD: elevation is manual \(start ([+-]\d+\.\d+) deg, "
+                           r"slew (\d+\.\d+) deg/s\)$")
 
 
 def classify(message):
@@ -100,7 +119,7 @@ STATUS_RE = re.compile(
     r" ssi_bad=(\d+) ext_rej=(\d+) cyc_max=(\d+)us gap_max=(\d+)us tol=(\d+\.\d+)"
     # zone build only (openspec add-az-el-zone-inhibit, design D8)
     r"(?: az=([+-]\d+\.\d|untrusted) el=([+-]\d+\.\d|untrusted) cell=(\d+,\d+|none)"
-    r" inhibit=([01]) cause=(\S+) map=([0-9a-f]{16}))?$")
+    r" inhibit=([01]) cause=(\S+) map=([0-9a-f]{16})( el_src=manual)?)?$")
 BUILD_RE = re.compile(r"^safety-encoder (\S+), built ")
 WINDOW_RE = re.compile(r"^window \[(\d+), (\d+)\] counts, cross tolerance \d+ urad "
                        r"\(runtime bounds \[(\d+), (\d+)\]\)")
@@ -165,7 +184,7 @@ def read_serial_status(path=DEFAULT_LOG, tail_bytes=TAIL_BYTES):
     if status is None:
         return None
     board_s, (reason, pos, yaw, pitch, ext, ssi_bad, ext_rej, _cyc, _gap, tol,
-              z_az, z_el, z_cell, z_inh, z_cause, z_map) = status
+              z_az, z_el, z_cell, z_inh, z_cause, z_map, z_manual) = status
     trusted = pos != "untrusted"
     ext_valid = ext is None
     r = dict(version="serial", source="serial", state="tripped" if reason else "running",
@@ -189,7 +208,7 @@ def read_serial_status(path=DEFAULT_LOG, tail_bytes=TAIL_BYTES):
             inhibit=z_inh == "1", cause=z_cause,
             az_deg=float(z_az) if z_az != "untrusted" else None,
             el_deg=float(z_el) if z_el != "untrusted" else None,
-            el_position=None, map_sha=z_map,
+            el_position=None, map_sha=z_map, el_manual=z_manual is not None,
             az_window=dict(min=boot_zwin[0] / 1000, max=boot_zwin[1] / 1000) if boot_zwin else None)
     return r
 
@@ -203,6 +222,8 @@ def read_events(board_boot_id, board_uptime_ms=None, path=DEFAULT_LOG, now=None,
     only returned for "ok". Each event: {"time" (epoch s or None), "board_s",
     "kind", "title", "detail"}. "cycle" holds {"cyc_max_us", "gap_max_us"} from
     the boot's latest STATUS line (not on the status wire), or None.
+    "test_build" is True when the boot's start-up log has the manual-elevation
+    TEST BUILD line (that line is also listed as the boot's first event).
     """
     now = time.time() if now is None else now
     out = {"source": "ok", "log_boot_id": None, "board_boot_id": board_boot_id, "events": [],
@@ -219,6 +240,8 @@ def read_events(board_boot_id, board_uptime_ms=None, path=DEFAULT_LOG, now=None,
 
     current = None          # boot id of the lines being collected
     events = []
+    test_build = None       # TEST BUILD match seen since the last boot id line (it precedes it)
+    boot_test_build = False
     cycle = None
     offset = 1.0            # logger prefix time - safety stamp, refined from the log
     for line in _read_tail(path, tail_bytes):
@@ -228,14 +251,26 @@ def read_events(board_boot_id, board_uptime_ms=None, path=DEFAULT_LOG, now=None,
         hh, mm, ss, cc, source, msg = m.groups()
         prefix_s = int(hh) * 3600 + int(mm) * 60 + int(ss) + int(cc) / 100
         if source == "kernel":
+            tb = TEST_BUILD_RE.match(msg)
+            if tb:
+                test_build = tb
+                continue
             b = BOOT_RE.match(msg)
             if b:                                      # a new boot starts here
                 current, events, cycle = b.group(1), [], None
+                boot_test_build = test_build is not None
+                if test_build is not None:
+                    events.append({"board_s": 0.0, "kind": "test-build",
+                                   "title": "Test build: elevation is manual",
+                                   "detail": f"start {_deg(test_build.group(1))}° · "
+                                             f"slew {_deg(test_build.group(2))}°/s"})
+                test_build = None
                 continue
             b = DIAG_BOOT_RE.match(msg)
             if b and b.group(1) != current:
                 if current is not None:                # boot boundary whose start line we missed
                     events, cycle = [], None
+                    boot_test_build = False
                 current = b.group(1)
             continue
         if source != "safety":
@@ -260,6 +295,7 @@ def read_events(board_boot_id, board_uptime_ms=None, path=DEFAULT_LOG, now=None,
 
     out["log_boot_id"] = current
     out["cycle"] = None
+    out["test_build"] = False
     if current is None:
         out["source"] = "no-boot-line"
         return out
@@ -270,4 +306,5 @@ def read_events(board_boot_id, board_uptime_ms=None, path=DEFAULT_LOG, now=None,
         e["time"] = (now - (board_uptime_ms / 1000.0 - e["board_s"])) if board_uptime_ms is not None else None
     out["events"] = list(reversed(events))[:max_events]
     out["cycle"] = cycle
+    out["test_build"] = boot_test_build
     return out

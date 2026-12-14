@@ -13,7 +13,7 @@ namespace se {
 // Core 1's GPIO objects: created on core 0, used only by core 1 afterwards.
 struct Core1Hardware {
     BitBangSsiPort *ssi = nullptr;      // azimuth; with a shared clock also elevation
-    BitBangSsiPort *ssiEl = nullptr;    // elevation on its own clock (zone build), else null
+    ISsiPort       *ssiEl = nullptr;    // elevation on its own clock, or the manual source (zone build)
     GpioRelay      *relay = nullptr;
     GpioInhibit    *inhibit = nullptr;  // zone build only
 };
@@ -39,7 +39,7 @@ private:
 
     BitBangSsiPort *m_ssi;
     GpioRelay      *m_relay;
-    BitBangSsiPort *m_ssiEl;
+    ISsiPort       *m_ssiEl;
     GpioInhibit    *m_inhibit;
     CircleClock     m_clock;
     CircleWatchdog  m_watchdog;

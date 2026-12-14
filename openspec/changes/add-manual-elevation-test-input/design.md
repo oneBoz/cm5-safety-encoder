@@ -58,8 +58,10 @@ See proposal.md for the motivation. The facts that shape the approach:
   static_assert(!EL_SOURCE_MANUAL || ZONE_INHIBIT,
                 "EL_SOURCE=manual needs ZONE=1");
   ```
-- The build ID string gains `+manual-el`, so the boot line, the status build field and
-  the tftp image name all show it.
+- The boot line's version gains `+manual-el` (`safety-encoder SE-0.1.0+manual-el, built …`).
+  `cfg::BUILD_ID` stays `SE-0.1.0`: it is a fixed 8-byte field in every status reply, so
+  in status the manual build is marked by zone flag `0x10` (D5) instead. (Decided during
+  apply, 2026-12-14.)
 
 *Alternative:* a runtime switch (a console command or an XSET to enable it). Rejected: it
 would put a test path into every zone build.
@@ -154,11 +156,18 @@ exercise.
 
 ### D7. Simulator pitch follow
 
-- `ext_encoder_sim.py --pitch-follow` derives pitch from the polled status elevation:
+- `ext_encoder_sim.py --pitch-follow` derives pitch from the polled status v4 elevation
+  position, the same way `--follow` derives yaw from the azimuth position:
 
   ```
-  pitch = (el_rad - PITCH_OFFSET) / PITCH_SIGN
+  theta_el = (el_position mod 4096) * 2*pi / 4096
+  pitch    = (theta_el - PITCH_OFFSET) / PITCH_SIGN
   ```
+
+  The board's elevation cross-check compares `PITCH_SIGN * pitch + PITCH_OFFSET` with
+  the raw single-turn angle of the elevation SSI position, not with the elevation in
+  degrees. The two differ unless `EL_ZERO_RAW` is 0 and `EL_RATIO` is 1, so the raw
+  position is the one to follow (corrected during task 5.3).
 
   It uses `--pitch-sign` and `--pitch-offset` to match `CFG_PITCH_*`.
 - It needs `--follow HOST`, which owns the status poll. Using it without `--follow` is
@@ -188,7 +197,7 @@ exercise.
 ## Risks / Trade-offs
 
 - [Someone flashes the manual build to a real mount.] → Every output shows it: the build
-  string `+manual-el`, the warning line at boot, status flag `0x10`, the STATUS field,
+  boot-line suffix `+manual-el`, the warning line at boot, status flag `0x10`, the STATUS field,
   and the console badge. `docs/bringup.md` says to use it on the bench only. The build
   also needs two explicit make variables.
 - [The console sends a target before it knows the board's build.] → se_bridge refuses

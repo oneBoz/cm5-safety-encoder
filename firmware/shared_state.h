@@ -7,6 +7,7 @@
 //   tolResult  core 1            -> core 0   its result (firmware/tol_exchange.h)
 //   ackRequests, heartbeat: counters written by core 0 only (atomic)
 //   core1State: written by core 1 only
+//   testElTarget core 0 (status) -> core 1   manual elevation (EL_SOURCE=manual only)
 #ifndef SE_SHARED_STATE_H
 #define SE_SHARED_STATE_H
 
@@ -23,12 +24,21 @@ struct SnapshotBox {
     uint32_t       cycleCopy;   // == s.cycle; checked by readers (torn detection)
 };
 
+// Manual elevation target; generation 0 means none sent yet (keep the start angle).
+struct TestElBox {
+    int32_t  mdeg;
+    uint32_t generation;
+};
+
 struct SharedState {
     SeqlockMailbox<ExtInput>    ext;
     SeqlockMailbox<SnapshotBox> snapshot;
     EventRing<MonitorEvent, 128> events;
     SeqlockMailbox<TolRequestBox> tolRequest;
     SeqlockMailbox<TolResultBox>  tolResult;
+#if CFG_EL_SOURCE_MANUAL
+    SeqlockMailbox<TestElBox>     testElTarget;
+#endif
     uint32_t ackRequests = 0;
     uint32_t heartbeat = 0;
     uint32_t core1Started = 0;

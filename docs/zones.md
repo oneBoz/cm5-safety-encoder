@@ -48,3 +48,13 @@ also fails if the file's travel or cell size disagrees with `core/config.h`.
 The hash is SHA-256 over the map. The firmware prints the first 16 hex digits
 at boot (`ZONE map 540x90 @1.0deg sha=…`) and in every STATUS line. The operator
 console computes the same hash from the zone file and warns when the two differ.
+
+## Testing the zones with only the azimuth encoder
+
+To try the polygons before an elevation encoder is fitted, use the bench-only
+build `make ZONE=1 EL_SOURCE=manual`. In this build the elevation is a number
+set from the operator console (type it, or click a row of the map), and the
+board slews to it at 30°/s. Everything else is unchanged: the map, the margin,
+the exit ring and the inhibit output. Boot it from RAM only, never flash it,
+and never use it on a mount that can move. The steps, the simulator command
+line and what to expect are in [bringup.md](bringup.md) §7.3.

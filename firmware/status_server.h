@@ -3,6 +3,7 @@
 //   XREQ v1/v2 -> XRSP v1/v2   read-only status
 //   XSET       -> XSAK         authenticated tolerance set request; the
 //                              apply decision is made on core 1
+//   XSET param 2 -> XSAK       manual elevation target (EL_SOURCE=manual only)
 #ifndef SE_STATUS_SERVER_H
 #define SE_STATUS_SERVER_H
 
@@ -29,6 +30,10 @@ private:
     void HandleSet(CSocket &sock, const uint8_t *req, size_t len, const CIPAddress &from, u16 port,
                    const StatusSnapshot &snap);
     TolChange ForwardAndWait(uint32_t valueUrad, const StatusSnapshot &snap);
+#if CFG_EL_SOURCE_MANUAL
+    void HandleTestEl(CSocket &sock, const SetGuard::Decision &d, const CIPAddress &from, u16 port,
+                      const uint8_t ip[4], const StatusSnapshot &snap);
+#endif
 
     CNetSubSystem  *m_net;
     StatusResponder m_responder;
@@ -37,6 +42,10 @@ private:
     uint32_t        m_torn;
     uint32_t        m_setTimeouts;
     uint32_t        m_ignoredLogged;
+#if CFG_EL_SOURCE_MANUAL
+    int32_t         m_testElMdeg = cfg::EL_MANUAL_START_MDEG;   // current target
+    uint32_t        m_testElGen = 0;                            // accepted targets
+#endif
 };
 
 } // namespace se

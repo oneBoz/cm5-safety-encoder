@@ -90,6 +90,45 @@ class EventsTest(unittest.TestCase):
             ("trip", "Trip: output-mismatch", "on inhibit output pos=1"),
         ])
 
+    def test_test_el_events(self):
+        """add-manual-elevation-test-input 5.1: the TEST BUILD line (logged by the
+        kernel before the boot id) and the TESTEL lines, as the firmware writes them."""
+        self.write("00:00:00.90 kernel: zone inhibit: el from the console (no SSI); inhibit GPIO27; "
+                   "az window [-300000, 300000] mdeg\n"
+                   "00:00:00.91 kernel: TEST BUILD: elevation is manual (start +45.000 deg, slew 30.000 deg/s)\n"
+                   "00:00:00.96 kernel: boot id 257EF03A (4 hardware random words, 9 samples)\n"
+                   "00:00:01.00 safety: [    0.100000] TESTEL target=+30.000 gen=1 from 192.168.2.44\n"
+                   "00:00:01.10 safety: [    0.200000] TESTEL request +95.000 from 192.168.2.44 "
+                   "not applied: out-of-bounds (target +30.000)\n"
+                   "00:00:01.20 safety: [    0.300000] TESTEL target=-2.500 gen=2 from 192.168.2.44\n"
+                   "00:00:01.30 safety: [    0.400000] TESTEL target=+0.000 gen=3 from 192.168.2.44\n"
+                   "00:00:01.40 safety: [    0.500000] STATUS running pos=1 yaw=+0.000000 pitch=+0.523599 "
+                   "ssi_bad=0 ext_rej=0 cyc_max=40us gap_max=1000us tol=0.100000 az=+0.0 el=+30.0 "
+                   "cell=300,30 inhibit=0 cause=none map=799f9bdd394345e5 el_src=manual\n")
+        r = ev.read_events(BOOT, board_uptime_ms=1000, path=self.path)
+        self.assertEqual(r["source"], "ok")
+        self.assertTrue(r["test_build"])
+        got = [(e["kind"], e["title"], e["detail"], e["board_s"]) for e in reversed(r["events"])]
+        self.assertEqual(got, [
+            ("test-build", "Test build: elevation is manual", "start 45° · slew 30°/s", 0.0),
+            ("test-el", "Test elevation set to 30°", "generation 1 · from 192.168.2.44", 0.1),
+            ("test-el-refused", "Test elevation 95° refused: out-of-bounds", "target 30° · from 192.168.2.44", 0.2),
+            ("test-el", "Test elevation set to -2.5°", "generation 2 · from 192.168.2.44", 0.3),
+            ("test-el", "Test elevation set to 0°", "generation 3 · from 192.168.2.44", 0.4),
+        ])
+        self.assertEqual(r["cycle"], {"cyc_max_us": 40, "gap_max_us": 1000})   # STATUS still read
+
+    def test_test_build_belongs_to_its_boot(self):
+        """A TEST BUILD line before one boot does not mark the next boot."""
+        self.write("00:00:00.91 kernel: TEST BUILD: elevation is manual (start +45.000 deg, slew 30.000 deg/s)\n"
+                   "00:00:00.96 kernel: boot id 7DFC39CA (4 hardware random words, 9 samples)\n" + REAL)
+        r = ev.read_events(BOOT, path=self.path)
+        self.assertFalse(r["test_build"])
+        self.assertNotIn("test-build", [e["kind"] for e in r["events"]])
+        self.assertTrue(ev.read_events(0x7DFC39CA, path=self.path)["test_build"] is False)  # other boot
+        self.write(REAL)
+        self.assertFalse(ev.read_events(BOOT, path=self.path)["test_build"])
+
     def test_cycle_figures_from_status_line(self):
         self.write(REAL)
         r = ev.read_events(BOOT, path=self.path)

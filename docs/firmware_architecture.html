@@ -290,12 +290,15 @@ svg .ah{fill:var(--mute)}
         <div class="m">m_requester : <span class="t">TolRequester</span></div>
         <div class="m">m_torn : <span class="t">uint32_t</span><span class="n">torn snapshot reads</span></div>
         <div class="m">m_setTimeouts : <span class="t">uint32_t</span></div>
-        <div class="m">m_ignoredLogged : <span class="t">uint32_t</span></div></div>
+        <div class="m">m_ignoredLogged : <span class="t">uint32_t</span></div>
+        <div class="m">m_testElMdeg : <span class="t">int32_t</span><span class="n">EL_SOURCE=manual only</span></div>
+        <div class="m">m_testElGen : <span class="t">uint32_t</span><span class="n">EL_SOURCE=manual only</span></div></div>
       <div class="sec"><div class="lbl">Methods</div>
         <div class="m">StatusServerTask(net, bootId)</div>
         <div class="m">Run()</div>
         <div class="m">HandleSet()</div>
         <div class="m">ForwardAndWait()</div>
+        <div class="m">HandleTestEl()<span class="n">XSET param 2, EL_SOURCE=manual only</span></div>
         <div class="sub">Accessors, for the diag: lines</div>
         <div class="m">Responder()</div>
         <div class="m">Guard()</div>
@@ -308,7 +311,7 @@ svg .ah{fill:var(--mute)}
         <div class="sub">Hardware</div>
         <div class="m">m_ssi : <span class="t">BitBangSsiPort*</span><span class="n">azimuth</span></div>
         <div class="m">m_relay : <span class="t">GpioRelay*</span></div>
-        <div class="m">m_ssiEl : <span class="t">BitBangSsiPort*</span><span class="n">elevation, own clock (zone build)</span></div>
+        <div class="m">m_ssiEl : <span class="t">ISsiPort*</span><span class="n">elevation, own clock (zone build); a ManualElPort when EL_SOURCE=manual only</span></div>
         <div class="m">m_inhibit : <span class="t">GpioInhibit*</span><span class="n">zone build</span></div>
         <div class="m">m_clock : <span class="t">CircleClock</span></div>
         <div class="m">m_watchdog : <span class="t">CircleWatchdog</span></div>
@@ -419,12 +422,13 @@ svg .ah{fill:var(--mute)}
       <tr><td>tolResult</td><td>SeqlockMailbox&lt;TolResultBox&gt;</td><td><span class="dir"><span class="a k1">core 1</span>&rarr;<span class="a k0">StatusServer</span></span></td><td>{seq, TolChange}</td></tr>
       <tr><td>ackRequests</td><td>u32 atomic</td><td><span class="dir"><span class="a k0">console</span>&rarr;<span class="a k1">core 1</span></span></td><td>incremented per "ack"</td></tr>
       <tr><td>heartbeat</td><td>u32 atomic</td><td><span class="dir"><span class="a k0">core 0 loop</span>&rarr;<span class="a k1">core 1</span></span></td><td>proves core 0 is alive</td></tr>
+      <tr><td>testElTarget</td><td>SeqlockMailbox&lt;TestElBox&gt;</td><td><span class="dir"><span class="a k0">StatusServer</span>&rarr;<span class="a k1">core 1</span></span></td><td>{mdeg, generation}: manual elevation target, EL_SOURCE=manual only</td></tr>
       <tr><td>core1Started, extMailboxReadFailures</td><td>u32 atomic</td><td><span class="dir"><span class="a k1">core 1</span>&rarr;<span class="a k0">core 0</span></span></td><td>start flag, diag counter</td></tr>
     </table>
     </div>
   </div>
   <p class="src" style="margin-top:8px"><b>Layering:</b> <code>hal_circle.h</code> implements the <code>ISsiPort</code> / <code>IRelayOutput</code> / <code>IClock</code> / <code>IWatchdog</code> interfaces from <code>core/hal.h</code>, so <code>Monitor</code> never sees Circle.</p>
-<p class="src" style="margin-top:4px"><b>Where helpers live:</b> <code>CSafetyCoreRunner</code> in <code>firmware/core1_runner.h</code>; <code>ConsoleReader</code> in <code>firmware/console_reader.h</code>; the DIAG=psci probe in <code>firmware/diag_psci_probe.cpp</code>; the log text (<code>FormatEvent</code>, <code>FormatStatus</code>, <code>FormatZoneMapLine</code>, <code>FormatTolChange</code>) in <code>core/log_format.h</code>.</p>
+<p class="src" style="margin-top:4px"><b>Where helpers live:</b> <code>CSafetyCoreRunner</code> in <code>firmware/core1_runner.h</code>; <code>ConsoleReader</code> in <code>firmware/console_reader.h</code>; the DIAG=psci probe in <code>firmware/diag_psci_probe.cpp</code>; the log text (<code>FormatEvent</code>, <code>FormatStatus</code>, <code>FormatZoneMapLine</code>, <code>FormatTolChange</code>, <code>FormatTestEl</code>) in <code>core/log_format.h</code>; the manual elevation test source (<code>ManualElPort</code>, EL_SOURCE=manual only) in <code>firmware/manual_el_port.h</code> over <code>core/manual_el.h</code>.</p>
 </div>
 
 <!-- ============================================================ -->
@@ -544,7 +548,7 @@ svg .ah{fill:var(--mute)}
 <div class="scroll"><table>
 <tr><th>Method</th><th>Inputs</th><th>Outputs</th></tr>
 <tr><td><code>Run()</code></td><td>UDP datagram on :5002 (blocks this task only)</td><td>Reads the latest snapshot (counts torn reads). <code>XSET</code> goes to <code>HandleSet</code>; anything else goes to <code>StatusResponder::Handle</code>, which sends an <code>XRSP</code> (rate-limited)</td></tr>
-<tr><td><code>HandleSet()</code></td><td>XSET packet and the current snapshot</td><td><code>SetGuard::Check</code> (HMAC, boot id, counter, rate limit). Ignore: no reply, log only. Forward: <code>ForwardAndWait()</code> posts to <code>g_Shared.tolRequest</code> with <code>TolRequester::Post</code>, then polls <code>tolResult</code> for up to 5&nbsp;ms (no answer: <code>Timeout</code>). Either way it sends an <code>XSAK</code> and logs a <code>TOL ...</code> line.</td></tr>
+<tr><td><code>HandleSet()</code></td><td>XSET packet and the current snapshot</td><td><code>SetGuard::Check</code> (HMAC, boot id, counter, rate limit). Ignore: no reply, log only. Forward: <code>ForwardAndWait()</code> posts to <code>g_Shared.tolRequest</code> with <code>TolRequester::Post</code>, then polls <code>tolResult</code> for up to 5&nbsp;ms (no answer: <code>Timeout</code>). Either way it sends an <code>XSAK</code> and logs a <code>TOL ...</code> line. XSET param 2 (manual elevation target, <code>EL_SOURCE=manual</code> builds only, other builds answer <code>bad-parameter</code>): <code>HandleTestEl()</code> writes <code>g_Shared.testElTarget</code> at once and replies with the target; logs <code>TESTEL ...</code>.</td></tr>
 </table></div>
 <p class="src">Accessors (<code>Responder()</code>, <code>Guard()</code>, <code>TornSnapshots()</code>, <code>SetTimeouts()</code>) only feed the <code>diag:</code> lines printed every 10&nbsp;s.</p>
 

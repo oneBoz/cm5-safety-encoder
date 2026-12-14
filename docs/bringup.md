@@ -203,7 +203,9 @@ safety: [    1.000000] STATUS tripped: power-up pos=150000 yaw=+... pitch=+... s
 ```
 
 A zone build (`make ZONE=1`) adds `kernel: ZONE map ...` and
-`kernel: zone inhibit: ...` after the window line. The boot id changes at
+`kernel: zone inhibit: ...` after the window line. The bench-only manual
+elevation build (§7.3) also prints `+manual-el` after the version and a
+`TEST BUILD: elevation is manual ...` warning. The boot id changes at
 every start.
 
 A status line is printed every second; a `diag:` line every 10 s (dropped
@@ -353,6 +355,112 @@ with `az=… el=… cell=c,r inhibit=0|1 cause=… map=…`, so no tool is neede
    again only after leaving the orange band shown in the operator console
    (`ZONE clear …`).
 
+### 7.3 One-encoder polygon test (`make ZONE=1 EL_SOURCE=manual`, bench only)
+
+This test checks the zone polygons, the inhibit output and the console with
+only the azimuth encoder connected. The elevation comes from a number typed in
+the operator console instead of an elevation encoder. The design is in
+`openspec/changes/add-manual-elevation-test-input/`.
+
+> **Bench only. Never flash this image, and never use it on a mount that can
+> move.** In this build the elevation that decides the inhibit is whatever the
+> console last sent, not where the mount points. The image is boot-from-RAM
+> only (TFTP), so a power cycle brings back the flashed image. You can tell
+> it is running from three signs: the boot line reads
+> `safety-encoder SE-0.1.0+manual-el`, a `TEST BUILD: elevation is manual`
+> warning follows the zone line, and every `STATUS` line ends with
+> `el_src=manual`.
+
+**Wiring.** The azimuth encoder stays on GPIO11 (clock) and GPIO9 (data), and
+the inhibit output stays on GPIO27, as in §1. Nothing goes on GPIO10 or GPIO5:
+this build never configures them.
+
+**Build and boot from RAM.**
+
+```sh
+make -C tests                                         # host tests first
+make -C firmware clean && make -C firmware ZONE=1 EL_SOURCE=manual
+cp firmware/kernel_2712.img ../tftpboot/manual-el.img # never flash it
+```
+
+At the `U-Boot>` prompt (stop the countdown with a key in the serial monitor),
+type `usb start; tftp 0x80000 manual-el.img; bootcircle 0x80000`. The build
+refuses `EL_SOURCE` without `ZONE=1`, any value other than `manual`, and the
+shared-clock option `CFG_EL_SSI_SHARED_CLOCK`.
+
+**Satisfy the cross-checks, then acknowledge.** The elevation cross-check
+still runs against the external encoder's pitch. Have the simulator copy
+both axes from the board: yaw from the azimuth encoder, and pitch from the
+manual elevation.
+
+```sh
+tools/.venv/bin/python tools/ext_encoder_sim.py --bind tcp://*:5556 \
+    --follow 192.168.2.49 --pitch-follow
+#   add --yaw-sign/--yaw-offset and --pitch-sign/--pitch-offset matching core/config.h
+#   stdin: offsetp 0.2 (pitch fault) | offset 0.5 (yaw fault) | quit
+```
+
+Then type `ack` on the serial console as usual.
+
+**Set the elevation in the console.**
+
+```sh
+tools/se_bridge.py                       # open exactly the URL it prints
+```
+
+The zone panel shows an orange **TEST: manual elevation** badge and a
+**Test elevation** field (degrees, 0.1 step, bounded to the elevation travel)
+with a **Set** button. To set a value, either:
+- type a value and press **Set**, or
+- click a row of the map: that sets the centre of the clicked row (for
+  example 60.5° for the row from 60° to 61°).
+
+The result appears under the field within a second, for example
+`applied: target 30.000° (generation 1)`. A dashed orange line marks the
+board's target on the map. The blue cursor always shows the elevation the
+board reports, not the typed value, so you see it slew at 30°/s. The events
+list shows `Test elevation set to 30°`.
+
+What to expect:
+- **Starting angle.** At boot the elevation is 45°, trusted after 2 cycles.
+- **Entering a zone.** Move into a zone (for example azimuth 0° by hand,
+  then elevation 80°). The inhibit output goes low in the cycle where the
+  reported elevation enters the zone's first cell, and one `ZONE inhibit` event
+  is logged.
+- **Leaving a zone.** Set an elevation outside the zone. The inhibit stays
+  low until the elevation has crossed the orange exit band, then goes high,
+  and one `ZONE clear` event is logged.
+- **Values outside the travel.** A typed value outside 0°–90° is not sent
+  ("Not sent: … outside the elevation travel"). If such a value reaches the
+  board some other way, the board answers `out-of-bounds` and keeps its
+  target.
+- **Pitch fault.** `offsetp 0.2` on the simulator's stdin puts pitch 0.2 rad
+  off the elevation, more than the 0.10 rad tolerance. Expect
+  `TRIP discrepancy on el` after 20 ms and the relay off. Type `offsetp 0`,
+  then `ack`.
+- **Shared limits.** Requests share the 10-per-second limit and the replay
+  counter with tolerance changes, and need the same key
+  (`secrets/tol_key.bin`).
+
+Without the board, the same steps run against the fake board:
+
+```sh
+make -C tests fake-board
+tests/build/fake_board --port 15002 --mode running --zone 0 0 --el-source manual \
+    --log tests/build/fake-serial.log
+tools/se_bridge.py --board-host 127.0.0.1 --board-port 15002 --log tests/build/fake-serial.log
+tools/.venv/bin/python tools/ext_encoder_sim.py --bind tcp://127.0.0.1:5556 \
+    --follow 127.0.0.1 --status-port 15002 --pitch-follow
+```
+
+The fake board takes the elevation from signed requests in the same way, and
+ignores its `el` stdin command in this mode. It does not read the simulator,
+so the simulator only shows the pitch it would publish.
+
+A plain `make ZONE=1` build shows no badge and no field. The bridge then
+answers `POST /api/test-el` with 409 and sends nothing, and the board itself
+answers `bad-parameter` to such a request.
+
 ### Known limitation: whole-turn blind spot
 Yaw carries no turn count, so only the angle **within one revolution** is
 cross-checked. An SSI position that is off by exactly a whole number of
@@ -373,10 +481,15 @@ tools/.venv/bin/python tools/frontend_check.py --host 192.168.2.49 --count 0 --r
 tools/.venv/bin/python tools/frontend_check.py --host 192.168.2.49 --flood 1000
 tools/.venv/bin/python tools/ext_encoder_sim.py --bind tcp://*:5556 --follow 192.168.2.49
 #   then type on the simulator's stdin: pause 1 | stop | start | offset 0.5 |
-#   bad | range | big | disconnect | quit
+#   offsetp 0.2 | bad | range | big | disconnect | quit
 ```
 `--follow` derives yaw from the CM5's own SSI position so the channels agree;
-pass `--yaw-sign/--yaw-offset` matching `core/config.h`. The Mac needs an
+pass `--yaw-sign/--yaw-offset` matching `core/config.h`. In a zone build,
+`--pitch-follow` (with `--follow`) also derives pitch from the elevation
+position; pass `--pitch-sign/--pitch-offset` to match (see §7.3). The status
+is polled at `--follow-rate` (default 20 Hz), not once per message: the CM5
+answers at most 100 status requests a second in total, and the operator
+console needs its share. The Mac needs an
 address on `192.168.3.0/24` to act as the external encoder (second adapter,
 or the `SINGLE_NIC` build).
 
@@ -491,7 +604,7 @@ What each section shows (all from the board, refreshed 10 times a second):
 | External encoder | Yaw, pitch, channel valid or not, rejected messages |
 | Cross-check | Distance, active tolerance and generation, margin (red when negative), 60 s chart with tripped time shaded |
 | Tolerance | Active value, new value with −/+ (0.005 rad), Apply, the bounds reported by the firmware, a line saying what the board will do with the value |
-| Events | Newest 50 events of the current boot from the serial log: trips, further faults, acknowledgements, tolerance changes and refusals, channel changes; in a zone build also zone inhibit and clear, and trips name the axis (`on az`, `on el`, `on inhibit output`) |
+| Events | Newest 50 events of the current boot from the serial log: trips, further faults, acknowledgements, tolerance changes and refusals, channel changes; in a zone build also zone inhibit and clear, and trips name the axis (`on az`, `on el`, `on inhibit output`); in the manual elevation test build (§7.3) also the test build line and each test elevation set or refusal |
 | Diagnostics | Worst cycle and largest gap (from the log's STATUS line), set requests not applied, round trip, hash check |
 
 Rules the page follows:
@@ -513,7 +626,7 @@ Rules the page follows:
   and retries the newer versions every 10 s.
 
 Checks: `python3 tests/tools/browser_check.py OUTDIR` drives the page in
-headless Chrome against the fake board (31 checks, screenshots);
+headless Chrome against the fake board: single-axis, manual-elevation and plain zone (52 checks, screenshots);
 `python3 tests/tools/contrast_check.py` checks every colour pair (WCAG 4.5:1
 for text, 3:1 for symbols) in both appearances.
 

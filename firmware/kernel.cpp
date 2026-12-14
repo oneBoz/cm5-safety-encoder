@@ -6,6 +6,9 @@
 #include "firmware/boot_id.h"
 #include "firmware/diag_psci_probe.h"
 #include "firmware/shared_state.h"
+#if CFG_EL_SOURCE_MANUAL
+#include "firmware/manual_el_port.h"
+#endif
 #if CFG_ZONE_INHIBIT
 #include "firmware/zone_map.h"
 #endif
@@ -70,7 +73,12 @@ boolean CKernel::StartCircleServices() {
 }
 
 void CKernel::LogBuildInfo() {
+#if CFG_EL_SOURCE_MANUAL
+    m_Logger.Write(From, LogNotice, "safety-encoder %s+manual-el, built " __DATE__ " " __TIME__,
+                   se::cfg::BUILD_ID);
+#else
     m_Logger.Write(From, LogNotice, "safety-encoder %s, built " __DATE__ " " __TIME__, se::cfg::BUILD_ID);
+#endif
     m_Logger.Write(From, LogNotice,
                    "window [%u, %u] counts, cross tolerance %u urad (runtime bounds [%u, %u]), single NIC: %s",
                    (unsigned)se::cfg::LIMIT_MIN, (unsigned)se::cfg::LIMIT_MAX, se::cfg::CROSS_TOL_URAD,
@@ -82,6 +90,15 @@ void CKernel::LogBuildInfo() {
         char line[120];
         se::FormatZoneMapLine(&zm, se::ZoneMapHashOk(zm), line, sizeof line);
         m_Logger.Write(From, LogNotice, "%s", line);
+#if CFG_EL_SOURCE_MANUAL
+        m_Logger.Write(From, LogNotice,
+                       "zone inhibit: el from the console (no SSI); inhibit GPIO%u; az window [%d, %d] mdeg",
+                       se::cfg::GPIO_INHIBIT, (int)se::cfg::AZ_LIMIT_MIN_MDEG,
+                       (int)se::cfg::AZ_LIMIT_MAX_MDEG);
+        se::FormatTestBuildLine(se::cfg::EL_MANUAL_START_MDEG, se::cfg::EL_MANUAL_SLEW_MDEG_PER_MS, line,
+                                sizeof line);
+        m_Logger.Write(From, LogWarning, "%s", line);
+#else
         m_Logger.Write(From, LogNotice,
                        "zone inhibit: el SSI data GPIO%u, clock GPIO%u%s; inhibit GPIO%u; az window [%d, %d] mdeg",
                        se::cfg::GPIO_EL_SSI_DATA,
@@ -89,6 +106,7 @@ void CKernel::LogBuildInfo() {
                        se::cfg::EL_SSI_SHARED_CLOCK ? " (shared with az)" : "",
                        se::cfg::GPIO_INHIBIT, (int)se::cfg::AZ_LIMIT_MIN_MDEG,
                        (int)se::cfg::AZ_LIMIT_MAX_MDEG);
+#endif
     }
 #endif
 }
@@ -100,6 +118,11 @@ void CKernel::CreateCore1Hardware() {
     // Zone build: inhibit output-low; elevation on its own clock or sampled
     // on the azimuth clock (design D2).
     m_Core1Hw.inhibit = new se::GpioInhibit();
+#if CFG_EL_SOURCE_MANUAL
+    // Bench test build: elevation from the console; GPIO10/5 are left alone.
+    m_Core1Hw.ssi = new se::BitBangSsiPort();
+    m_Core1Hw.ssiEl = new se::ManualElPort();
+#else
     if (se::cfg::EL_SSI_SHARED_CLOCK) {
         m_Core1Hw.ssi = new se::BitBangSsiPort(se::cfg::GPIO_SSI_CLOCK, se::cfg::GPIO_SSI_DATA,
                                                se::cfg::GPIO_EL_SSI_DATA);
@@ -107,6 +130,7 @@ void CKernel::CreateCore1Hardware() {
         m_Core1Hw.ssi = new se::BitBangSsiPort();
         m_Core1Hw.ssiEl = new se::BitBangSsiPort(se::cfg::GPIO_EL_SSI_CLOCK, se::cfg::GPIO_EL_SSI_DATA);
     }
+#endif
 #else
     m_Core1Hw.ssi = new se::BitBangSsiPort();
 #endif

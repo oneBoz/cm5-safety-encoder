@@ -65,6 +65,21 @@ TEST(status_v4_layout) {
     CHECK(!se::XrspV4HashValid(out));                 // corruption is detectable
 }
 
+TEST(status_v4_manual_el_flag) {
+    // Spec "Markers present" / "Markers absent": flag 0x10 only from a manual build.
+    uint8_t out[se::XRSP_V4_SIZE];
+    se::StatusExtras x{1, 0};
+    se::BuildXrspV4(ZoneSnap(), 1, kBuild, x, se::StatusLimits(), out);
+    CHECK_EQ(out[80] & 0x10, 0);
+    x.elManual = true;
+    se::BuildXrspV4(ZoneSnap(), 1, kBuild, x, se::StatusLimits(), out);
+    CHECK_EQ(out[80], 0x1f);
+    se::StatusSnapshot s = ZoneSnap();
+    s.zoneEnabled = false;   // never set outside the zone block
+    se::BuildXrspV4(s, 1, kBuild, x, se::StatusLimits(), out);
+    CHECK_EQ(out[80], 0);
+}
+
 TEST(status_v4_single_axis_block_zero) {
     se::StatusSnapshot s = ZoneSnap();
     s.zoneEnabled = false;
@@ -93,6 +108,34 @@ TEST(status_line_zone_fields) {
     std::string l(buf);
     CHECK(l.find(" az=+123.4 el=+35.0 cell=393,35 inhibit=1 cause=zone map=3f9c0a12b7d4e855")
           != std::string::npos);
+}
+
+TEST(status_line_el_src_manual) {
+    // add-manual-elevation-test-input: "Markers present" / "Markers absent".
+    char buf[320];
+    se::FormatStatus(ZoneSnap(), 5000000, buf, sizeof buf, true);
+    std::string l(buf);
+    CHECK(l.size() > 14 && l.compare(l.size() - 14, 14, " el_src=manual") == 0);
+    se::FormatStatus(ZoneSnap(), 5000000, buf, sizeof buf, false);
+    CHECK(std::string(buf).find("el_src=") == std::string::npos);
+    se::StatusSnapshot s = ZoneSnap();
+    s.zoneEnabled = false;
+    se::FormatStatus(s, 5000000, buf, sizeof buf, true);
+    CHECK(std::string(buf).find("el_src=") == std::string::npos);
+}
+
+TEST(test_el_log_lines) {
+    char buf[200];
+    const uint8_t ip[4] = {192, 168, 2, 44};
+    se::FormatTestBuildLine(45000, 30, buf, sizeof buf);
+    CHECK(std::string(buf) == "TEST BUILD: elevation is manual (start +45.000 deg, slew 30.000 deg/s)");
+    se::FormatTestEl(12345678, se::TolResult::Applied, 30000, 30000, 1, ip, buf, sizeof buf);
+    CHECK(std::string(buf) == "[   12.345678] TESTEL target=+30.000 gen=1 from 192.168.2.44");
+    se::FormatTestEl(12345678, se::TolResult::OutOfBounds, 95000, 30000, 1, ip, buf, sizeof buf);
+    CHECK(std::string(buf) == "[   12.345678] TESTEL request +95.000 from 192.168.2.44 "
+                              "not applied: out-of-bounds (target +30.000)");
+    se::FormatTestEl(1000000, se::TolResult::Applied, -2500, -2500, 7, ip, buf, sizeof buf);
+    CHECK(std::string(buf).find("TESTEL target=-2.500 gen=7") != std::string::npos);
 }
 
 TEST(status_line_el_untrusted) {

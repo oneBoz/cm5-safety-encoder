@@ -17,6 +17,11 @@ Serves the operator console on http://127.0.0.1:PORT/ and relays to the board:
   GET  /api/zones             the zone file (zones/az_el.json) as the board's map
                               would be built from it, with its hash (read-only)
   POST /api/tol {"value": rad} signed XSET; returns the XSAK as JSON
+  POST /api/test-el {"deg": x} test builds only (make ZONE=1 EL_SOURCE=manual):
+                              signed XSET param 2 setting the manual elevation
+                              target; returns the XSAK as JSON with "target_deg".
+                              409, sending nothing, unless the latest status has
+                              zone flag 0x10 (el_manual)
 
 The bridge holds the key; the browser never sees it. Protections (design D10):
   - binds 127.0.0.1 only;
@@ -29,6 +34,7 @@ The board still decides everything: loosening while running is refused there.
 import argparse
 import hmac
 import json
+import math
 import os
 import secrets
 import sys
@@ -242,25 +248,68 @@ def make_handler(bridge):
                 return
             if not self.token_ok():
                 return
-            if self.path != "/api/tol":
+            if self.path == "/api/tol":
+                self.post_tol()
+            elif self.path == "/api/test-el":
+                self.post_test_el()
+            else:
                 self.send(404, {"error": "not found"})
-                return
+
+        def read_number(self, field, lo, hi):
+            """The JSON body's finite number `field` in [lo, hi); raises ValueError
+            (and friends) for a bad body."""
+            n = int(self.headers.get("Content-Length", "0"))
+            if n <= 0 or n > MAX_BODY:
+                raise ValueError("bad body length")
+            value = json.loads(self.rfile.read(n))[field]
+            if isinstance(value, bool):
+                raise ValueError(f"{field} is not a number")
+            value = float(value)
+            if not (math.isfinite(value) and lo <= value < hi):
+                raise ValueError(f"{field} out of range")
+            return value
+
+        def post_tol(self):
             if bridge.serial_only:
                 self.send(409, {"error": "tolerance changes are not available in serial-only mode"})
                 return
             try:
-                n = int(self.headers.get("Content-Length", "0"))
-                if n <= 0 or n > MAX_BODY:
-                    raise ValueError("bad body length")
-                value = float(json.loads(self.rfile.read(n))["value"])
-                if not (0.0 <= value < 10.0):
-                    raise ValueError("value out of range")
+                value = self.read_number("value", 0.0, 10.0)
             except (ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
                 self.send(400, {"error": f"bad request: {e}"})
                 return
             try:
                 with bridge.lock:
                     r = bridge.client.set_tolerance(sp.rad_to_urad(value))
+                self.send(200, r)
+            except sp.ProtocolError as e:
+                self.send(502, {"error": str(e)})
+
+        def post_test_el(self):
+            # Only a board whose latest status says "manual elevation" (zone flag
+            # 0x10) gets the request; otherwise nothing is sent (spec "Control
+            # hidden on a normal build", "No status yet"). The board still checks
+            # the travel bounds and refuses param 2 in any other build.
+            if bridge.serial_only:
+                self.send(409, {"error": "test elevation is not available in serial-only mode"})
+                return
+            last = bridge.last_status
+            if last is None:
+                self.send(409, {"error": "no status from the board yet"})
+                return
+            zone = last[1].get("zone")
+            if not zone or not zone.get("el_manual"):
+                self.send(409, {"error": "the board is not a manual-elevation test build"})
+                return
+            try:
+                deg = self.read_number("deg", -360.0, 360.0 + 1e-9)
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
+                self.send(400, {"error": f"bad request: {e}"})
+                return
+            try:
+                with bridge.lock:
+                    r = bridge.client.set_test_el(int(round(deg * 1000)))
+                r["target_deg"] = r["value_i32"] / 1000.0
                 self.send(200, r)
             except sp.ProtocolError as e:
                 self.send(502, {"error": str(e)})

@@ -7,16 +7,11 @@ Lets a bench with only the azimuth encoder test the zone-inhibit logic on the bo
 ## ADDED Requirements
 
 ### Requirement: Test-build only
-The manual elevation source SHALL exist only in a build made with both `ZONE=1` and `EL_SOURCE=manual`.
-- The build SHALL fail when `EL_SOURCE=manual` is given without `ZONE=1`.
-- The build SHALL fail when `EL_SOURCE` has any other value.
-- The build SHALL fail when the elevation shared-clock setting is on.
-- The build ID SHALL end in `+manual-el`.
-- In a manual build, the elevation SSI pins (GPIO10, GPIO5) SHALL NOT be driven or read.
+The manual elevation source SHALL exist only in a build made with both `ZONE=1` and `EL_SOURCE=manual`. The build SHALL fail when `EL_SOURCE=manual` is given without `ZONE=1`, when `EL_SOURCE` has any other value, or when the elevation shared clock is on. In a manual build, GPIO10 and GPIO5 SHALL NOT be driven or read, and the boot log's version SHALL end in `+manual-el` (the 8-character status build ID is unchanged).
 
 #### Scenario: Manual build
 - **WHEN** `make ZONE=1 EL_SOURCE=manual` is run
-- **THEN** the image builds, and its build ID ends in `+manual-el`
+- **THEN** the image builds, and its boot log version ends in `+manual-el`
 
 #### Scenario: Manual without the zone build
 - **WHEN** `make EL_SOURCE=manual` is run without `ZONE=1`

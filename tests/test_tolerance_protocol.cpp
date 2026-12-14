@@ -295,6 +295,100 @@ TEST(guard_rate_limit_ten_per_second) {
     CHECK_EQ(f.NotApplied(), 990u);
 }
 
+// ------------------------- add-manual-elevation-test-input: XSET parameter 2
+
+namespace {
+// A guard as the EL_SOURCE=manual build makes it: elevation travel 0..90 deg.
+SetGuard ManualGuard() {
+    return SetGuard(kBoot, kKey, 32, 10, se::cfg::CROSS_TOL_MIN_URAD, se::cfg::CROSS_TOL_MAX_URAD,
+                    true, 0, 90000);
+}
+void XsetEl(uint8_t out[se::XSET_SIZE], uint64_t counter, int32_t mdeg) {
+    Xset(out, counter, (uint32_t)mdeg, kBoot, se::XSET_PARAM_TEST_EL);
+}
+} // namespace
+
+TEST(guard_test_el_accepted_in_manual_build) {
+    // Spec "Target accepted".
+    SetGuard g = ManualGuard();
+    uint8_t m[56];
+    XsetEl(m, 1, 30000);
+    SetGuard::Decision d = g.Check(m, 56, 0);
+    CHECK(d.action == SetGuard::Action::ApplyLocal);
+    CHECK_EQ((int32_t)d.req.valueUrad, 30000);
+    CHECK_EQ(g.HighestCounter(), 1u);
+    CHECK_EQ(g.NotApplied(), 0u);
+    XsetEl(m, 2, 0);
+    CHECK(g.Check(m, 56, 200000).action == SetGuard::Action::ApplyLocal);
+    XsetEl(m, 3, 90000);
+    CHECK(g.Check(m, 56, 400000).action == SetGuard::Action::ApplyLocal);
+}
+
+TEST(guard_test_el_out_of_travel) {
+    // Spec "Target out of travel", including a negative value.
+    SetGuard g = ManualGuard();
+    uint8_t m[56];
+    XsetEl(m, 1, 95000);
+    SetGuard::Decision d = g.Check(m, 56, 0);
+    CHECK(d.action == SetGuard::Action::Reply);
+    CHECK(d.result == TolResult::OutOfBounds);
+    XsetEl(m, 2, -1);
+    CHECK(g.Check(m, 56, 200000).result == TolResult::OutOfBounds);
+    CHECK_EQ(g.HighestCounter(), 2u);   // consumed, cannot be replayed
+    CHECK_EQ(g.rejected, 2u);
+}
+
+TEST(guard_test_el_replay_and_bad_signature) {
+    // Spec "Replayed request" and "Bad signature".
+    SetGuard g = ManualGuard();
+    uint8_t m[56];
+    XsetEl(m, 5, 30000);
+    CHECK(g.Check(m, 56, 0).action == SetGuard::Action::ApplyLocal);
+    XsetEl(m, 5, 10000);
+    SetGuard::Decision d = g.Check(m, 56, 200000);
+    CHECK(d.action == SetGuard::Action::Reply);
+    CHECK(d.result == TolResult::Replay);
+    Xset(m, 6, 10000, kBoot, se::XSET_PARAM_TEST_EL, kOtherKey);
+    CHECK(g.Check(m, 56, 400000).action == SetGuard::Action::Ignore);
+    CHECK_EQ(g.authFailed, 1u);
+    CHECK_EQ(g.HighestCounter(), 5u);
+}
+
+TEST(guard_test_el_rate_limited) {
+    // Spec "Rate limited": the 11th within 1 s gets no reply.
+    SetGuard g = ManualGuard();
+    uint8_t m[56];
+    int applied = 0;
+    for (int i = 0; i < 11; i++) {
+        XsetEl(m, (uint64_t)(10 + i), 1000 * i);
+        if (g.Check(m, 56, 1000000 + (uint64_t)i * 1000).action == SetGuard::Action::ApplyLocal) applied++;
+    }
+    CHECK_EQ(applied, 10);
+    CHECK_EQ(g.rateLimited, 1u);
+}
+
+TEST(guard_test_el_shares_counter_with_tolerance) {
+    SetGuard g = ManualGuard();
+    uint8_t m[56];
+    Xset(m, 7, 50000);
+    CHECK(g.Check(m, 56, 0).action == SetGuard::Action::Forward);
+    XsetEl(m, 7, 30000);
+    CHECK(g.Check(m, 56, 200000).result == TolResult::Replay);
+}
+
+TEST(guard_test_el_rejected_in_other_builds) {
+    // Spec "Normal zone build": the default guard (no manual source).
+    SetGuard g(kBoot, kKey, 32);
+    uint8_t m[56];
+    XsetEl(m, 1, 30000);
+    SetGuard::Decision d = g.Check(m, 56, 0);
+    CHECK(d.action == SetGuard::Action::Reply);
+    CHECK(d.result == TolResult::BadParameter);
+    Xset(m, 2, 30000, kBoot, 3);   // still unknown in the manual build
+    SetGuard mg = ManualGuard();
+    CHECK(mg.Check(m, 56, 0).result == TolResult::BadParameter);
+}
+
 // ------------------------------------------- task 2.6: golden vectors (Python)
 #include <fstream>
 #include <string>

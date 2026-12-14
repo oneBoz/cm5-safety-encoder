@@ -25,6 +25,7 @@
     }
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }   /* class rules such as .row { display: flex } must not show a hidden element */
   html, body { margin: 0; background: var(--bg); color: var(--label); }
   body { font: 15px/20px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
          -webkit-font-smoothing: antialiased; }
@@ -145,6 +146,17 @@
   #zmap.stale .zcur, #zmap.stale .zcell { stroke: var(--gray); }
   #zmap.stale .zcross { stroke: var(--gray); }
   #zmap .znote { font-weight: 600; fill: var(--red); }
+  /* Manual elevation test build (openspec add-manual-elevation-test-input, design D6) */
+  .ztest { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 16px 12px; padding: 10px 12px; border-radius: 10px; background: var(--fill); }
+  .tbadge { display: inline-flex; align-items: center; min-height: 24px; padding: 0 10px; border-radius: 12px; font-size: 13px; font-weight: 700;
+            letter-spacing: .3px; color: #FFFFFF; background: var(--iorange); }
+  .ztest .cap { flex: 1 1 280px; }
+  #elform label { display: flex; flex-direction: column; }
+  #zmap.settable { cursor: crosshair; }
+  #zmap .ztarget { stroke: var(--orange); stroke-width: 1.5; stroke-dasharray: 8 4; }
+  #zmap .zhover { fill: var(--orange); opacity: .12; }
+  .k-test-el .eicon { background: var(--iblue); }
+  .k-test-el-refused .eicon, .k-test-build .eicon { background: var(--iorange); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 </style>
 </head>
@@ -193,6 +205,10 @@
           <div class="stat"><span class="cap">Cell (column, row)</span><span class="big zv" id="zcellv">—</span></div>
         </div>
       </div>
+      <div class="ztest" id="ztest" hidden>
+        <span class="tbadge">TEST: manual elevation</span>
+        <span class="cap">Bench build: the elevation comes from this page, not from an encoder. The cursor shows what the board reports.</span>
+      </div>
       <p class="zwarn" id="zwarn" role="alert" hidden></p>
       <div style="padding:0 16px 12px" id="zmapwrap">
         <svg id="zmap" role="img" aria-label="Zone map"></svg>
@@ -204,6 +220,15 @@
         </div>
       </div>
       <p class="zmsg" id="zmsg" hidden></p>
+      <form class="row" id="elform" aria-describedby="elhint" novalidate hidden>
+        <label for="elin">Test elevation<span class="cap" id="elhint">Or click a row of the map to set its centre</span></label>
+        <div class="ctl">
+          <input id="elin" type="number" step="0.1" inputmode="decimal" required>
+          <span class="sub">°</span>
+          <button type="submit" class="apply" id="elset">Set</button>
+        </div>
+      </form>
+      <p class="result" id="elres" role="status" aria-live="polite" hidden></p>
       <div class="row"><span>Map</span><span class="val" id="zmapinfo">—</span></div>
       <div class="row"><span>Azimuth window</span><span class="val" id="zwin">—</span></div>
       <div class="row"><span>Elevation encoder trusted</span><span class="val" id="zeltr">—</span></div>
@@ -334,6 +359,9 @@
   // zone panel: the zone file as the bridge serves it, and when the board's
   // status last changed (its uptime moved); stale after ZONE_STALE_MS.
   var ZONE_STALE_MS = 2500, zones = null, zonesErr = null, zonesBusy = false, zoneKey = null, zoneFreshAt = 0, zoneDrawn = null;
+  // manual elevation test build: the board's target from the last reply (or the
+  // row just clicked, until the reply comes), in degrees; null if none yet
+  var elSending = false, elTarget = null;
 
   function fix(x, n) { return (x === null || x === undefined || isNaN(x)) ? "—" : x.toFixed(n); }
   function grp(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
@@ -513,6 +541,8 @@
     el("rect", { id: "zcellr", "class": "zcell", width: g.cw, height: ZCH, visibility: "hidden" }, svg);
     el("line", { id: "zcx", "class": "zcross", y1: ZT, y2: ZT + g.ph, visibility: "hidden" }, svg);
     el("line", { id: "zcy", "class": "zcross", x1: ZL, x2: ZL + g.pw, visibility: "hidden" }, svg);
+    el("rect", { id: "zhover", "class": "zhover", x: ZL, width: g.pw, height: ZCH, visibility: "hidden" }, svg);
+    el("line", { id: "ztgt", "class": "ztarget", x1: ZL, x2: ZL + g.pw, visibility: "hidden" }, svg);
     el("circle", { id: "zcur", "class": "zcur", r: 7, visibility: "hidden" }, svg);
     zoneDrawn = z;
   }
@@ -538,6 +568,7 @@
     set("zcellv", zs.cell ? zs.cell[0] + ", " + zs.cell[1] : known ? "outside map" : "—");
     set("zwin", zs.az_window ? signed(zs.az_window.min, 1) + "° to " + signed(zs.az_window.max, 1) + "°" : "—");
     set("zeltr", zs.el_trusted ? "Yes" : "No");
+    renderTestEl(on, zs);
 
     // the zone file: drawn when the bridge could read it
     var mismatch = !!(zones && zs.map_sha && zones.sha !== zs.map_sha);
@@ -554,7 +585,6 @@
     var g = zgeom(zones);
     $("zzones").setAttribute("class", mismatch ? "dim" : "");
     set("znote", mismatch ? "Not the board's map" : "");
-    $("zmap").setAttribute("class", stale ? "stale" : "");
     var inMap = known && zs.az_deg >= g.azMin && zs.az_deg <= g.azMax && zs.el_deg >= g.elMin && zs.el_deg <= g.elMax;
     if (inMap) {
       var x = g.X(zs.az_deg), y = g.Y(zs.el_deg);
@@ -563,6 +593,11 @@
       $("zcy").setAttribute("y1", y); $("zcy").setAttribute("y2", y);
     }
     ["zcur", "zcx", "zcy"].forEach(function (id) { vis(id, inMap); });
+    var showTgt = !!zs.el_manual && elTarget !== null && elTarget >= g.elMin && elTarget <= g.elMax;
+    if (showTgt) { $("ztgt").setAttribute("y1", g.Y(elTarget)); $("ztgt").setAttribute("y2", g.Y(elTarget)); }
+    vis("ztgt", showTgt);
+    $("zmap").setAttribute("class", (stale ? "stale" : "") + (testElReady(on) ? " settable" : ""));
+    if (!testElReady(on)) vis("zhover", false);
     if (zs.cell && zs.cell[0] < zones.cols && zs.cell[1] < zones.rows) {      // the board's cell
       $("zcellr").setAttribute("x", ZL + zs.cell[0] * g.cw);
       $("zcellr").setAttribute("y", ZT + g.ph - (zs.cell[1] + 1) * ZCH);
@@ -572,6 +607,80 @@
       (inMap ? "Pointing at azimuth " + zs.az_deg.toFixed(1) + ", elevation " + zs.el_deg.toFixed(1) + " degrees. " : "Position not known. ") +
       (zs.inhibit ? "Inhibit, cause " + zs.cause + "." : "Allowed."));
   }
+
+  // ------------------------------------------------- manual elevation (test build)
+  // Shown only while the board's latest status has zone flag 0x10. Bounds come
+  // from the zone map's elevation range, which is the elevation travel.
+  function testElReady(on) {
+    var zs = st && st.zone;
+    return !!(on && zs && zs.el_manual && zones && st.source !== "serial" && !elSending);
+  }
+  function renderTestEl(on, zs) {
+    var manual = !!zs.el_manual;
+    $("ztest").hidden = !manual; $("elform").hidden = !manual; $("elres").hidden = !manual;
+    if (!manual) return;
+    var inp = $("elin");
+    if (zones) {
+      var g = zgeom(zones);
+      inp.min = g.elMin; inp.max = g.elMax;
+      if (inp.value === "" && document.activeElement !== inp && zs.el_deg !== null) inp.value = zs.el_deg.toFixed(1);
+    }
+    inp.disabled = $("elset").disabled = !testElReady(on);
+    set("elhint", st.source === "serial" ? "Needs the Ethernet link: not available in serial-only mode"
+      : !zones ? "Needs the zone file for the travel bounds"
+      : "Or click a row of the map to set its centre · " + fix(+inp.min, 1) + "° to " + fix(+inp.max, 1) + "°");
+  }
+  function sendTestEl(deg) {
+    var res = $("elres");
+    elSending = true; elTarget = deg; render();
+    res.className = "result"; res.textContent = "Sending " + deg.toFixed(1) + "°…";
+    api("POST", "/api/test-el", { deg: deg }).then(function (r) {
+      elTarget = r.target_deg;
+      res.className = "result " + (r.result === "applied" ? "ok" : "bad");
+      res.textContent = r.result === "applied"
+        ? "applied: target " + r.target_deg.toFixed(3) + "° (generation " + r.generation + "). The cursor follows the board's reported elevation."
+        : r.result + ": requested " + deg.toFixed(3) + "°, target stays " + r.target_deg.toFixed(3) + "° (generation " + r.generation + ")";
+    }).catch(function (e) {
+      elTarget = null;
+      res.className = "result bad";
+      res.textContent = "Not applied: " + e.message + ".";
+    }).then(function () { elSending = false; pollStatus(); setTimeout(pollEvents, 300); });
+  }
+  $("elform").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    if (!testElReady(online())) return;
+    var inp = $("elin"), v = parseFloat(inp.value), res = $("elres");
+    var lo = inp.min === "" ? -Infinity : +inp.min, hi = inp.max === "" ? Infinity : +inp.max;
+    if (isNaN(v)) { res.className = "result bad"; res.textContent = "Enter an elevation in degrees."; return; }
+    if (v < lo - 1e-9 || v > hi + 1e-9) {
+      res.className = "result bad";
+      res.textContent = "Not sent: " + v + "° is outside the elevation travel " + fix(lo, 1) + "° to " + fix(hi, 1) + "°.";
+      return;
+    }
+    sendTestEl(v);
+  });
+  // the map row under the pointer (row 0 = lowest elevation), or null
+  function mapRow(ev) {
+    var svg = $("zmap"), m = svg.getScreenCTM();
+    if (!zones || !m) return null;
+    var pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+    var q = pt.matrixTransform(m.inverse()), g = zgeom(zones);
+    if (q.x < ZL || q.x > ZL + g.pw || q.y < ZT || q.y > ZT + g.ph) return null;
+    return Math.min(zones.rows - 1, Math.max(0, Math.floor((ZT + g.ph - q.y) / ZCH)));
+  }
+  $("zmap").addEventListener("click", function (ev) {
+    var r = mapRow(ev);
+    if (r === null || !testElReady(online())) return;
+    var g = zgeom(zones), deg = Math.round((g.elMin + (r + 0.5) * g.cell) * 1000) / 1000;
+    $("elin").value = String(deg);
+    sendTestEl(deg);
+  });
+  $("zmap").addEventListener("mousemove", function (ev) {
+    var r = testElReady(online()) ? mapRow(ev) : null;
+    if (r !== null) $("zhover").setAttribute("y", ZT + zgeom(zones).ph - (r + 1) * ZCH);
+    vis("zhover", r !== null);
+  });
+  $("zmap").addEventListener("mouseleave", function () { vis("zhover", false); });
 
   function pollZones() {
     if (!token || zonesBusy || !(st && st.zone)) return;
@@ -670,7 +779,8 @@
     tolerance: "M5 8h14M5 16h14M9 5v6M15 13v6", "tolerance-refused": "M6 18L18 6",
     channel: "M4 9h14l-3-3M20 15H6l3 3",
     position: "M12 18V6M7 11l5-5 5 5", "position-back": "M12 6v12M7 13l5 5 5-5",
-    zone: "M12 5a7 7 0 1 0 .01 0M7 7l10 10", "zone-clear": "M6 12.5l4 4 8-9"
+    zone: "M12 5a7 7 0 1 0 .01 0M7 7l10 10", "zone-clear": "M6 12.5l4 4 8-9",
+    "test-el": "M12 19V5M7 10l5-5 5 5", "test-el-refused": "M6 18L18 6", "test-build": "M12 6v7M12 17v.01"
   };
   function renderEvents(msg) {
     var ol = $("events");

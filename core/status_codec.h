@@ -42,6 +42,7 @@ void BuildXrsp(const StatusSnapshot &s, uint32_t requestId, const char buildId[8
 struct StatusExtras {
     uint32_t bootId;
     uint32_t setNotApplied;   // XSET datagrams that did not change the tolerance
+    bool     elManual = false;  // EL_SOURCE=manual build: v4 zone flag 0x10
 };
 
 // Builds the 96-byte version 2 response.
@@ -66,7 +67,8 @@ void BuildXrspV3(const StatusSnapshot &s, uint32_t requestId, const char buildId
 // Builds the 156-byte version 4 response (add-az-el-zone-inhibit, design D8):
 // v3 bytes 0..79 (version 4), then the zone block, SHA-256 over bytes 0..123.
 //   80  u8  flags: 0x01 zone enabled, 0x02 elevation trusted,
-//               0x04 cell inside the map, 0x08 inhibit (output low)
+//               0x04 cell inside the map, 0x08 inhibit (output low),
+//               0x10 manual elevation (EL_SOURCE=manual test build)
 //   81  u8  cause (ZoneCause: 0 none, 1 zone, 2 position, 3 outside, 4 tripped)
 //   82  u16 cell column      84  u16 cell row      86  u16 reserved (0)
 //   88  i32 azimuth, mdeg    92  i32 elevation, mdeg
@@ -136,6 +138,7 @@ constexpr size_t XSAK_SIZE = 60;
 constexpr size_t XSAK_SIGNED_BYTES = 28;    // HMAC over bytes 0..27
 constexpr uint8_t XSET_PROTOCOL_VERSION = 1;
 constexpr uint8_t XSET_PARAM_CROSS_TOL = 1;
+constexpr uint8_t XSET_PARAM_TEST_EL = 2;   // manual elevation target, int32 mdeg
 constexpr size_t TOL_KEY_SIZE = 32;
 
 struct XsetRequest {
@@ -174,6 +177,7 @@ public:
         Ignore,    // no reply (rate-limited, malformed, bad HMAC)
         Reply,     // reply at once with 'result'
         Forward,   // hand req to the safety core; reply with its result
+        ApplyLocal,  // test elevation target (in bounds): core 0 applies and replies
     };
     struct Decision {
         Action      action;
@@ -183,7 +187,9 @@ public:
 
     SetGuard(uint32_t bootId, const uint8_t *key, size_t keyLen,
              uint32_t maxPerWindow = 10,
-             uint32_t minUrad = cfg::CROSS_TOL_MIN_URAD, uint32_t maxUrad = cfg::CROSS_TOL_MAX_URAD);
+             uint32_t minUrad = cfg::CROSS_TOL_MIN_URAD, uint32_t maxUrad = cfg::CROSS_TOL_MAX_URAD,
+             bool testEl = cfg::EL_SOURCE_MANUAL, int32_t elMinMdeg = cfg::EL_TRAVEL_MIN_MDEG,
+             int32_t elMaxMdeg = cfg::EL_TRAVEL_MAX_MDEG);
 
     Decision Check(const uint8_t *data, size_t len, uint64_t nowUs);
 
@@ -205,6 +211,8 @@ private:
     const uint8_t *m_key;
     size_t         m_keyLen;
     uint32_t       m_min, m_max;
+    bool           m_testEl;
+    int32_t        m_elMin, m_elMax;
     uint64_t       m_highest = 0;
     RateWindow     m_rate;
 };
