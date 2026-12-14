@@ -53,7 +53,8 @@ console computes the same hash from the zone file and warns when the two differ.
 
 To try the polygons before an elevation encoder is fitted, use the bench-only
 build `make ZONE=1 EL_SOURCE=manual`. In this build the elevation is a number
-set from the operator console (type it, or click a row of the map), and the
+set from the operator console (type it, click a row of the map, or drag the
+handle on the map's elevation axis), and the
 board slews to it at 30°/s. Everything else is unchanged: the map, the margin,
 the exit ring and the inhibit output. Boot it from RAM only, never flash it,
 and never use it on a mount that can move. The steps, the simulator command

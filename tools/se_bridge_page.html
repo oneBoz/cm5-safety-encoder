@@ -155,6 +155,16 @@
   #zmap.settable { cursor: crosshair; }
   #zmap .ztarget { stroke: var(--orange); stroke-width: 1.5; stroke-dasharray: 8 4; }
   #zmap .zhover { fill: var(--orange); opacity: .12; }
+  /* elevation drag handle (openspec add-elevation-drag-handle, design D1) */
+  #zmap .zh { cursor: ns-resize; outline: none; touch-action: none; }
+  #zmap .zh.dragging { cursor: grabbing; }
+  #zmap .zh.off { opacity: .45; cursor: default; pointer-events: none; }
+  #zmap .zhhit { fill: transparent; }
+  #zmap .zhpill { fill: var(--iorange); stroke: var(--orange); stroke-width: 2; }   /* outline: >= 3:1 on the card in both themes */
+  #zmap .zh:focus-visible .zhpill { stroke: var(--blue); stroke-width: 3; }
+  #zmap .zhgrip { stroke: #FFFFFF; stroke-width: 1.6; stroke-linecap: round; fill: none; }
+  #zmap .zhlabbg { fill: var(--iorange); }
+  #zmap text.zhtext { fill: #FFFFFF; font-weight: 600; font-variant-numeric: tabular-nums; }
   .k-test-el .eicon { background: var(--iblue); }
   .k-test-el-refused .eicon, .k-test-build .eicon { background: var(--iorange); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -359,9 +369,15 @@
   // zone panel: the zone file as the bridge serves it, and when the board's
   // status last changed (its uptime moved); stale after ZONE_STALE_MS.
   var ZONE_STALE_MS = 2500, zones = null, zonesErr = null, zonesBusy = false, zoneKey = null, zoneFreshAt = 0, zoneDrawn = null;
-  // manual elevation test build: the board's target from the last reply (or the
-  // row just clicked, until the reply comes), in degrees; null if none yet
-  var elSending = false, elTarget = null;
+  // manual elevation test build (openspec add-elevation-drag-handle, design D3/D4):
+  // one sender with one request in flight and >= 250 ms between requests.
+  //   elConfirmed  the board's target from the last reply (deg), null if none yet
+  //   elWanted     the latest value asked for and not yet sent, or null
+  //   elForce      send elWanted even if it equals the last value sent (Set, row click)
+  //   elDrag       pointer id of the active handle drag, or null
+  var EL_MIN_GAP_MS = 250;
+  var elConfirmed = null, elWanted = null, elForce = false, elInFlight = false, elInFlightVal = null,
+      elLastSent = null, elLastSentAt = -1e9, elTimer = null, elDrag = null;
 
   function fix(x, n) { return (x === null || x === undefined || isNaN(x)) ? "—" : x.toFixed(n); }
   function grp(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
@@ -543,6 +559,15 @@
     el("line", { id: "zcy", "class": "zcross", x1: ZL, x2: ZL + g.pw, visibility: "hidden" }, svg);
     el("rect", { id: "zhover", "class": "zhover", x: ZL, width: g.pw, height: ZCH, visibility: "hidden" }, svg);
     el("line", { id: "ztgt", "class": "ztarget", x1: ZL, x2: ZL + g.pw, visibility: "hidden" }, svg);
+    // the drag handle (design D1): pill on the elevation axis, 44-unit hit area, readout
+    var h = el("g", { id: "zh", "class": "zh", visibility: "hidden", tabindex: "-1", role: "slider",
+                      "aria-label": "Test elevation target", "aria-orientation": "vertical" }, svg);
+    el("rect", { "class": "zhhit", x: -22, y: -22, width: 44, height: 44 }, h);
+    el("rect", { "class": "zhpill", x: -15, y: -9, width: 30, height: 18, rx: 9 }, h);
+    el("path", { "class": "zhgrip", d: "M-6 -3h12M-6 0h12M-6 3h12" }, h);
+    var lab = el("g", { id: "zhlab", visibility: "hidden" }, h);
+    el("rect", { "class": "zhlabbg", x: 20, y: -10, width: 62, height: 20, rx: 5 }, lab);
+    el("text", { id: "zhtext", "class": "zhtext", x: 51, y: 4, "text-anchor": "middle" }, lab);
     el("circle", { id: "zcur", "class": "zcur", r: 7, visibility: "hidden" }, svg);
     zoneDrawn = z;
   }
@@ -593,9 +618,7 @@
       $("zcy").setAttribute("y1", y); $("zcy").setAttribute("y2", y);
     }
     ["zcur", "zcx", "zcy"].forEach(function (id) { vis(id, inMap); });
-    var showTgt = !!zs.el_manual && elTarget !== null && elTarget >= g.elMin && elTarget <= g.elMax;
-    if (showTgt) { $("ztgt").setAttribute("y1", g.Y(elTarget)); $("ztgt").setAttribute("y2", g.Y(elTarget)); }
-    vis("ztgt", showTgt);
+    placeHandle(on, zs);
     $("zmap").setAttribute("class", (stale ? "stale" : "") + (testElReady(on) ? " settable" : ""));
     if (!testElReady(on)) vis("zhover", false);
     if (zs.cell && zs.cell[0] < zones.cols && zs.cell[1] < zones.rows) {      // the board's cell
@@ -611,9 +634,11 @@
   // ------------------------------------------------- manual elevation (test build)
   // Shown only while the board's latest status has zone flag 0x10. Bounds come
   // from the zone map's elevation range, which is the elevation travel.
+  // Ready to take a value: flag 0x10, zone file loaded, board responding, not
+  // serial-only. A request in flight does not block: the sender queues (D6).
   function testElReady(on) {
     var zs = st && st.zone;
-    return !!(on && zs && zs.el_manual && zones && st.source !== "serial" && !elSending);
+    return !!(on && zs && zs.el_manual && zones && st.source !== "serial");
   }
   function renderTestEl(on, zs) {
     var manual = !!zs.el_manual;
@@ -628,24 +653,130 @@
     inp.disabled = $("elset").disabled = !testElReady(on);
     set("elhint", st.source === "serial" ? "Needs the Ethernet link: not available in serial-only mode"
       : !zones ? "Needs the zone file for the travel bounds"
-      : "Or click a row of the map to set its centre · " + fix(+inp.min, 1) + "° to " + fix(+inp.max, 1) + "°");
+      : "Drag the handle on the map's left edge, or click a row to set its centre · " + fix(+inp.min, 1) + "° to " + fix(+inp.max, 1) + "°");
   }
-  function sendTestEl(deg) {
-    var res = $("elres");
-    elSending = true; elTarget = deg; render();
-    res.className = "result"; res.textContent = "Sending " + deg.toFixed(1) + "°…";
+
+  // ---- the sender (design D3): every set goes through elRequest
+  function elRequest(deg, force) {
+    elWanted = deg; elForce = elForce || !!force;
+    if (document.activeElement !== $("elin")) $("elin").value = deg.toFixed(1);
+    elPump(); placeHandle(online(), st && st.zone);
+  }
+  function elPump() {
+    if (elInFlight || elWanted === null || !testElReady(online())) return;
+    if (!elForce && elLastSent !== null && Math.abs(elWanted - elLastSent) < 1e-6) { elWanted = null; return; }
+    var wait = elLastSentAt + EL_MIN_GAP_MS - performance.now();
+    if (wait > 0) {
+      if (!elTimer) elTimer = setTimeout(function () { elTimer = null; elPump(); }, wait);
+      return;
+    }
+    var deg = elWanted, res = $("elres");
+    elWanted = null; elForce = false;
+    elInFlight = true; elInFlightVal = deg; elLastSent = deg; elLastSentAt = performance.now();
+    if (elDrag === null) { res.className = "result"; res.textContent = "Sending " + deg.toFixed(1) + "°…"; }
     api("POST", "/api/test-el", { deg: deg }).then(function (r) {
-      elTarget = r.target_deg;
+      elConfirmed = r.target_deg;
       res.className = "result " + (r.result === "applied" ? "ok" : "bad");
       res.textContent = r.result === "applied"
         ? "applied: target " + r.target_deg.toFixed(3) + "° (generation " + r.generation + "). The cursor follows the board's reported elevation."
         : r.result + ": requested " + deg.toFixed(3) + "°, target stays " + r.target_deg.toFixed(3) + "° (generation " + r.generation + ")";
     }).catch(function (e) {
-      elTarget = null;
+      // no authenticated reply (D4): drop what is pending, the line goes back
+      // to the last confirmed target; sending the same value again is allowed
+      elWanted = null; elForce = false; elLastSent = null;
       res.className = "result bad";
-      res.textContent = "Not applied: " + e.message + ".";
-    }).then(function () { elSending = false; pollStatus(); setTimeout(pollEvents, 300); });
+      res.textContent = "Not applied: " + e.message + "." + (elConfirmed !== null ? " Target stays " + elConfirmed.toFixed(3) + "°." : "");
+    }).then(function () {
+      elInFlight = false; elInFlightVal = null;
+      elPump(); pollStatus(); setTimeout(pollEvents, 300);
+    });
   }
+
+  // ---- the handle (design D1, D2, D5, D6)
+  function round01(v) { return Math.round(v * 10) / 10; }
+  function clampEl(v) { var g = zgeom(zones); return Math.min(g.elMax, Math.max(g.elMin, v)); }
+  // what the handle and the line show: the pending value while moving, else the
+  // board's confirmed target, else the reported elevation
+  function handleValue(zs) {
+    if (elWanted !== null) return elWanted;
+    if (elInFlight) return elInFlightVal;
+    if (elConfirmed !== null) return elConfirmed;
+    return zs && zs.el_deg !== null && zs.el_trusted ? zs.el_deg : null;
+  }
+  function placeHandle(on, zs) {
+    var h = $("zh");
+    if (!h || !zones || !zs) return;
+    var g = zgeom(zones), manual = !!zs.el_manual, v = manual ? handleValue(zs) : null;
+    var show = manual && v !== null && v >= g.elMin - 1e-9 && v <= g.elMax + 1e-9, ready = show && testElReady(on);
+    if (show) {
+      var y = g.Y(v);
+      h.setAttribute("transform", "translate(" + ZL + " " + y.toFixed(2) + ")");
+      $("ztgt").setAttribute("y1", y); $("ztgt").setAttribute("y2", y);
+      $("zhtext").textContent = signed(v, 1) + "°";
+      h.setAttribute("aria-valuemin", g.elMin); h.setAttribute("aria-valuemax", g.elMax);
+      h.setAttribute("aria-valuenow", v.toFixed(1)); h.setAttribute("aria-valuetext", v.toFixed(1) + " degrees");
+    }
+    vis("zh", show);
+    vis("ztgt", show && (elConfirmed !== null || elWanted !== null || elInFlight));   // no target yet: no line
+    h.setAttribute("class", "zh" + (ready ? "" : " off") + (elDrag !== null ? " dragging" : ""));
+    h.setAttribute("tabindex", ready ? "0" : "-1");
+    h.setAttribute("aria-disabled", ready ? "false" : "true");
+    vis("zhlab", show && (elDrag !== null || elWanted !== null || elInFlight || document.activeElement === h));
+    if (!ready && elDrag !== null) cancelDrag();
+  }
+  function elFromClientY(clientY) {
+    var svg = $("zmap"), m = svg.getScreenCTM(), g = zgeom(zones);
+    var pt = svg.createSVGPoint(); pt.x = 0; pt.y = clientY;
+    var y = pt.matrixTransform(m.inverse()).y;
+    y = Math.min(ZT + g.ph, Math.max(ZT, y));
+    return clampEl(round01(g.elMin + (ZT + g.ph - y) / g.ph * (g.elMax - g.elMin)));
+  }
+  function cancelDrag() {
+    var h = $("zh");
+    if (elDrag !== null && h && h.hasPointerCapture && h.hasPointerCapture(elDrag)) h.releasePointerCapture(elDrag);
+    elDrag = null; elWanted = null; elForce = false;
+    if (elTimer) { clearTimeout(elTimer); elTimer = null; }
+    placeHandle(online(), st && st.zone);
+  }
+  $("zmap").addEventListener("pointerdown", function (ev) {
+    var h = $("zh");
+    if (!h || !h.contains(ev.target) || elDrag !== null || !testElReady(online())) return;
+    ev.preventDefault();
+    elDrag = ev.pointerId;
+    h.setPointerCapture(ev.pointerId);
+    h.focus({ preventScroll: true });
+    placeHandle(online(), st && st.zone);   // a press alone sends nothing: only movement does
+  });
+  $("zmap").addEventListener("pointermove", function (ev) {
+    if (elDrag === null || ev.pointerId !== elDrag) return;
+    var v = elFromClientY(ev.clientY);
+    if (v !== handleValue(st && st.zone)) elRequest(v);
+  });
+  function endDrag(ev) {
+    if (elDrag === null || ev.pointerId !== elDrag) return;
+    if (ev.type === "pointercancel") { cancelDrag(); return; }
+    elDrag = null;                         // the pending value is still sent (D3)
+    placeHandle(online(), st && st.zone);
+  }
+  $("zmap").addEventListener("pointerup", endDrag);
+  $("zmap").addEventListener("pointercancel", endDrag);
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && elDrag !== null) { ev.preventDefault(); cancelDrag(); }
+  });
+  $("zmap").addEventListener("keydown", function (ev) {
+    var h = $("zh");
+    if (!h || ev.target !== h || !testElReady(online())) return;
+    var step = { ArrowUp: 0.1, ArrowDown: -0.1, PageUp: 5, PageDown: -5 }[ev.key];
+    if (step === undefined) return;
+    ev.preventDefault();
+    var cur = handleValue(st.zone);
+    if (cur === null) return;
+    var v = clampEl(round01(cur + step));
+    if (Math.abs(v - cur) > 1e-9) elRequest(v);
+  });
+  $("zmap").addEventListener("focusin", function () { placeHandle(online(), st && st.zone); });
+  $("zmap").addEventListener("focusout", function () { placeHandle(online(), st && st.zone); });
+
   $("elform").addEventListener("submit", function (ev) {
     ev.preventDefault();
     if (!testElReady(online())) return;
@@ -657,7 +788,7 @@
       res.textContent = "Not sent: " + v + "° is outside the elevation travel " + fix(lo, 1) + "° to " + fix(hi, 1) + "°.";
       return;
     }
-    sendTestEl(v);
+    elRequest(v, true);
   });
   // the map row under the pointer (row 0 = lowest elevation), or null
   function mapRow(ev) {
@@ -669,14 +800,17 @@
     return Math.min(zones.rows - 1, Math.max(0, Math.floor((ZT + g.ph - q.y) / ZCH)));
   }
   $("zmap").addEventListener("click", function (ev) {
+    var h = $("zh");
+    if (h && h.contains(ev.target)) return;          // the end of a handle drag, not a row click
     var r = mapRow(ev);
     if (r === null || !testElReady(online())) return;
     var g = zgeom(zones), deg = Math.round((g.elMin + (r + 0.5) * g.cell) * 1000) / 1000;
     $("elin").value = String(deg);
-    sendTestEl(deg);
+    elRequest(deg, true);
   });
   $("zmap").addEventListener("mousemove", function (ev) {
-    var r = testElReady(online()) ? mapRow(ev) : null;
+    var h = $("zh");
+    var r = testElReady(online()) && elDrag === null && !(h && h.contains(ev.target)) ? mapRow(ev) : null;
     if (r !== null) $("zhover").setAttribute("y", ZT + zgeom(zones).ph - (r + 1) * ZCH);
     vis("zhover", r !== null);
   });

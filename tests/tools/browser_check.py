@@ -224,6 +224,183 @@ def manual_el_checks(c, outdir, tmpdir, key):
         stop_pair(board, bridge)
 
 
+def drag_handle_checks(c, outdir, tmpdir, key):
+    """add-elevation-drag-handle 2.1-2.3: the drag handle on a manual build
+    (keyboard, drag, send limit, Esc, no reply, size)."""
+    board, bridge, url, log = start_pair(tmpdir, key, BOARD_PORT + 3, HTTP_PORT + 3,
+                                         ["--zone", "0", "0", "--el-source", "manual"], "drag")
+    sets = lambda: Path(log).read_text(errors="replace").count("TESTEL")
+    res = lambda: c.text("elres")
+
+    def board_cmd(cmd):
+        board.stdin.write(cmd + "\n")
+        board.stdin.flush()
+
+    def key(k, code):
+        for t in ("rawKeyDown", "keyUp"):
+            c.call("Input.dispatchKeyEvent", type=t, key=k, code=k, windowsVirtualKeyCode=code)
+
+    def mouse(t, x, y):
+        c.call("Input.dispatchMouseEvent", type=t, x=x, y=y, button="left", buttons=1 if t != "mouseReleased" else 0,
+               clickCount=1)
+
+    def handle_xy():   # screen centre of the pill
+        return c.js("(function(){var r=document.querySelector('#zh .zhpill').getBoundingClientRect();"
+                    "return [r.left+r.width/2, r.top+r.height/2];})()")
+
+    def y_of(deg):     # screen y of an elevation on the map
+        return c.js(f"(function(){{var r=document.querySelector('#zmap .zframe').getBoundingClientRect();"
+                    f"return r.bottom-({deg}/90)*r.height;}})()")
+
+    def line_deg():    # elevation the dashed line is drawn at
+        return c.js("(function(){var f=document.querySelector('#zmap .zframe'),y=+document.getElementById('ztgt').getAttribute('y1');"
+                    "return Math.round((+f.getAttribute('y')+(+f.getAttribute('height'))-y)/(+f.getAttribute('height'))*900)/10;})()")
+
+    try:
+        c.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+        c.call("Page.navigate", url=url)
+        c.wait_for("document.getElementById('zh') && document.getElementById('zh').getAttribute('visibility')==='visible'"
+                   " && !/off/.test(document.getElementById('zh').getAttribute('class'))", 5)
+        c.js("document.querySelector('#zmap .zframe').scrollIntoView({block:'center'})")
+        time.sleep(0.3)
+        check("handle: shown at the reported +45.0°", c.js("document.getElementById('zh').getAttribute('aria-valuenow')") == "45.0",
+              str(c.js("document.getElementById('zh').getAttribute('aria-valuenow')")))
+        hit = c.js("(function(){var r=document.querySelector('#zh .zhhit').getBoundingClientRect();return [r.width,r.height];})()")
+        check("handle: hit area >= 44 x 44 px", hit[0] >= 44 and hit[1] >= 44, str(hit))
+        a = c.js("['role','tabindex','aria-valuemin','aria-valuemax'].map(n=>document.getElementById('zh').getAttribute(n))")
+        check("handle: slider role, focusable, travel 0..90", a == ["slider", "0", "0", "90"], str(a))
+
+        # keyboard: two Page Downs from 45 -> 35.0 within 1 s
+        c.js("document.getElementById('zh').focus()")
+        n0 = sets()
+        t0 = time.monotonic()
+        key("PageDown", 34)
+        key("PageDown", 34)
+        dt = c.wait_for("/^applied: target 35.000/.test(document.getElementById('elres').textContent)", 2)
+        check("keyboard: two Page Downs from 45 -> 35.0 applied within 1 s",
+              dt is not None and time.monotonic() - t0 <= 1.0 + 0.1, f"{dt and round(dt, 2)} s, {sets() - n0} sets: {res()}")
+        time.sleep(0.4)
+        n0 = sets()
+        key("ArrowUp", 38)
+        c.wait_for("/^applied: target 35.100/.test(document.getElementById('elres').textContent)", 2)
+        check("keyboard: Arrow Up -> +0.1° (35.1)", res().startswith("applied: target 35.100") and sets() - n0 == 1, res())
+
+        # Esc with no drag does nothing
+        n0 = sets()
+        key("Escape", 27)
+        time.sleep(0.4)
+        check("Esc with no drag: nothing sent, target unchanged", sets() == n0 and line_deg() == 35.1, str(line_deg()))
+
+        # holding still sends nothing
+        hx, hy = handle_xy()
+        n0 = sets()
+        mouse("mousePressed", hx, hy)
+        for _ in range(20):                      # 2 s
+            mouse("mouseMoved", hx, hy)
+            time.sleep(0.1)
+        mouse("mouseReleased", hx, hy)
+        time.sleep(0.4)
+        check("drag: holding still sends nothing", sets() == n0, f"{sets() - n0} sent")
+
+        # a 2 s drag from 35.1 down to 10: at most 9 requests, none rate-limited, final value within 1 s
+        hx, hy = handle_xy()
+        y0, y1 = hy, y_of(10.0)
+        n0 = sets()
+        # record when the page sends each request (wraps fetch for /api/test-el only)
+        c.js("""window.__elSends=[];if(!window.__elWrapped){window.__elWrapped=1;var f0=window.fetch;
+                window.fetch=function(u,o){if(/test-el/.test(u))window.__elSends.push(performance.now());return f0.apply(this,arguments);};}""")
+        mouse("mousePressed", hx, y0)
+        steps = 40
+        td = time.monotonic()
+        for i in range(1, steps + 1):
+            mouse("mouseMoved", hx, y0 + (y1 - y0) * i / steps)
+            time.sleep(max(0.0, td + 2.0 * i / steps - time.monotonic()))
+        drag_s = time.monotonic() - td
+        label = c.js("document.getElementById('zhlab').getAttribute('visibility')")
+        c.shot(outdir / "console-drag-handle-light.png")
+        mouse("mouseReleased", hx, y1)
+        t0 = time.monotonic()
+        dt = c.wait_for("/^applied: target 10.000/.test(document.getElementById('elres').textContent)", 2)
+        time.sleep(0.4)
+        n = sets() - n0
+        lt = Path(log).read_text(errors="replace")
+        check("drag: readout shown while dragging", label == "visible", str(label))
+        gaps = c.js("(function(){var t=window.__elSends,g=[];for(var i=1;i<t.length;i++)g.push(t[i]-t[i-1]);return g;})()") or []
+        check("drag: 2 s drag sends 2..9 requests", 2 <= n <= 9, f"{n} sent over {drag_s:.2f} s")
+        check("drag: requests at least 250 ms apart", gaps and min(gaps) >= 249,
+              f"min gap {gaps and round(min(gaps))} ms over {len(gaps) + 1} sends")
+        check("drag: final value 10.0 applied within 1 s of release", dt is not None and dt <= 1.0, f"{dt and round(dt, 2)} s: {res()}")
+        check("drag: no rate-limited increase on the board", "rate-limited 0)" in lt or "rate-limited" not in lt,
+              [l for l in lt.splitlines() if "rate-limited" in l][-1:].__str__())
+        dt = c.wait_for("document.getElementById('zel').textContent==='+10.0°'", 2)
+        check("drag: cursor stays the board's report and arrives at +10.0°", dt is not None, c.text("zel"))
+
+        # drag past the travel clamps at 0.0
+        hx, hy = handle_xy()
+        bottom = c.js("document.querySelector('#zmap .zframe').getBoundingClientRect().bottom")
+        mouse("mousePressed", hx, hy)
+        for i in range(1, 6):
+            mouse("mouseMoved", hx, hy + (bottom + 120 - hy) * i / 5)
+            time.sleep(0.05)
+        mouse("mouseReleased", hx, bottom + 120)
+        c.wait_for("/^applied: target 0.000/.test(document.getElementById('elres').textContent)", 2)
+        check("drag: past the travel clamps at 0.0", res().startswith("applied: target 0.000"), res())
+        time.sleep(0.4)
+
+        # Esc during a drag: the pending value is never sent, line back to the confirmed target
+        hx, hy = handle_xy()
+        n0 = sets()
+        mouse("mousePressed", hx, hy)
+        mouse("mouseMoved", hx, y_of(20.0))        # sent at once (last send > 250 ms ago)
+        mouse("mouseMoved", hx, y_of(40.0))        # pending: inside the 250 ms gap
+        key("Escape", 27)
+        mouse("mouseReleased", hx, y_of(40.0))
+        time.sleep(1.0)
+        lt = Path(log).read_text(errors="replace")
+        check("Esc during a drag: 40 never sent", sets() - n0 == 1 and "40.000" not in lt.split("TESTEL")[-1],
+              f"{sets() - n0} sent")
+        check("Esc during a drag: line back at the confirmed 20.0", line_deg() == 20.0, str(line_deg()))
+
+        # no reply: Not applied within 1 s, line back to the confirmed target
+        board_cmd("stop")
+        time.sleep(0.2)
+        hx, hy = handle_xy()
+        mouse("mousePressed", hx, hy)
+        mouse("mouseMoved", hx, y_of(50.0))
+        mouse("mouseReleased", hx, y_of(50.0))
+        t0 = time.monotonic()
+        dt = c.wait_for("/^Not applied/.test(document.getElementById('elres').textContent)", 3)
+        check("no reply: 'Not applied' within 1 s", dt is not None and dt <= 1.0, f"{dt and round(dt, 2)} s: {res()}")
+        check("no reply: line back at the confirmed 20.0", line_deg() == 20.0, str(line_deg()))
+        dt = c.wait_for("/off/.test(document.getElementById('zh').getAttribute('class'))"
+                        " && document.getElementById('zh').getAttribute('tabindex')==='-1'"
+                        " && document.getElementById('elset').disabled", 6)
+        check("board stopped: handle disabled with the field", dt is not None,
+              str(c.js("[document.getElementById('zh').getAttribute('class'), document.getElementById('elset').disabled]")))
+        board_cmd("start")
+        c.wait_for("!/off/.test(document.getElementById('zh').getAttribute('class'))", 6)
+        time.sleep(0.3)
+
+        # key at the top of the travel sends nothing
+        c.js("document.getElementById('elin').value='90'")
+        c.js("document.getElementById('elset').click()")
+        c.wait_for("/^applied: target 90.000/.test(document.getElementById('elres').textContent)", 2)
+        time.sleep(0.4)
+        c.js("document.getElementById('zh').focus()")
+        n0 = sets()
+        key("PageUp", 33)
+        key("ArrowUp", 38)
+        time.sleep(0.5)
+        check("keyboard: at 90 a key up sends nothing", sets() == n0, f"{sets() - n0} sent")
+        c.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
+        time.sleep(0.3)
+        c.js("document.getElementById('zh').focus()")
+        c.shot(outdir / "console-drag-handle-dark.png")
+        c.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "light"}])
+    finally:
+        stop_pair(board, bridge)
+
+
 def plain_zone_checks(c, outdir, tmpdir, key):
     """add-manual-elevation-test-input 5.2, spec "Control hidden on a normal
     build": a plain zone board shows no badge and no control."""
@@ -235,6 +412,7 @@ def plain_zone_checks(c, outdir, tmpdir, key):
         check("zone build: zone panel shown", visible(c, "zmap"))
         check("zone build: no badge, no control", not visible(c, "ztest") and not visible(c, "elform")
               and not visible(c, "elres") and "TEST" not in c.js("document.body.innerText"))
+        check("zone build: no drag handle", c.js("document.getElementById('zh').getAttribute('visibility')") == "hidden")
         check("zone build: map not clickable", "settable" not in (c.js("document.getElementById('zmap').getAttribute('class')") or ""))
         code = c.js("""fetch('/api/test-el',{method:'POST',headers:{'X-SE-Token':location.hash.slice(1),
                        'Content-Type':'application/json'},body:'{"deg":30}'}).then(r=>r.status)""")
@@ -397,6 +575,7 @@ def main(outdir):
 
         # ---------------------------------------------------------- manual elevation (test build)
         manual_el_checks(c, outdir, tmp.name, key)
+        drag_handle_checks(c, outdir, tmp.name, key)
         plain_zone_checks(c, outdir, tmp.name, key)
     finally:
         chrome.terminate()

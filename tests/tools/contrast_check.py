@@ -43,6 +43,11 @@ PAIRS = [
     ("orange", "card", 3.0, "test elevation target line on the map (graphic)"),
     ("green", "card", 4.5, "test elevation result: applied"),
     ("red", "card", 4.5, "test elevation result: refused / not sent"),
+    # elevation drag handle (add-elevation-drag-handle 2.3)
+    ("orange", "card", 3.0, "drag handle pill outline on the map (graphic)"),
+    ("WHITE", "iorange", 3.0, "drag handle grip lines (graphic)"),
+    ("WHITE", "iorange", 4.5, "drag handle readout text (12 px bold)"),
+    ("blue", "card", 3.0, "drag handle keyboard focus ring (graphic)"),
 ]
 
 

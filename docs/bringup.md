@@ -411,9 +411,26 @@ tools/se_bridge.py                       # open exactly the URL it prints
 The zone panel shows an orange **TEST: manual elevation** badge and a
 **Test elevation** field (degrees, 0.1 step, bounded to the elevation travel)
 with a **Set** button. To set a value, either:
-- type a value and press **Set**, or
+- type a value and press **Set**,
 - click a row of the map: that sets the centre of the clicked row (for
-  example 60.5° for the row from 60° to 61°).
+  example 60.5° for the row from 60° to 61°), or
+- drag the orange **handle** on the map's left edge (on the elevation axis)
+  up or down. A label beside it shows the value, in 0.1° steps, clamped to
+  the travel. While you drag, the page sends the value at most 4 times a
+  second (at least 250 ms apart, only when it changed), so a slow drag walks
+  the elevation through a zone edge one step at a time. The value under the
+  pointer when you let go is always sent, within a second. Press **Esc**
+  during a drag to cancel it: nothing more is sent, and the line goes back
+  to the last target the board confirmed.
+- with the handle focused (Tab to it, or after a drag), press **Arrow
+  Up/Down** for ±0.1° or **Page Up/Down** for ±5°.
+
+The handle and the field are disabled while the board is not responding, in
+serial-only mode, or without the zone file. If a set gets no reply, the
+result reads `Not applied: …` and the line returns to the last confirmed
+target. The handle is the requested target, not the elevation: the blue
+cursor still shows only what the board reports, so it lags a fast drag at
+30°/s.
 
 The result appears under the field within a second, for example
 `applied: target 30.000° (generation 1)`. A dashed orange line marks the
