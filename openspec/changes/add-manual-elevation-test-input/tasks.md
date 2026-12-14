@@ -67,7 +67,7 @@
 
 ## 6. On the board
 
-- [ ] 6.1 Build `make ZONE=1 EL_SOURCE=manual` and boot it from RAM over TFTP (no eMMC write), with `ext_encoder_sim.py --follow <board> --pitch-follow`, the console open, and the inhibit LED on GPIO27. Check on the serial log and the bench:
+- [x] 6.1 Build `make ZONE=1 EL_SOURCE=manual` and boot it from RAM over TFTP (no eMMC write), with `ext_encoder_sim.py --follow <board> --pitch-follow`, the console open, and the inhibit LED on GPIO27. Check on the serial log and the bench:
   - the `TEST BUILD` line and `+manual-el` on the boot line's version;
   - el=+45.000 trusted;
   - `el_src=manual` in every STATUS line;
@@ -77,7 +77,22 @@
   - unplugging the azimuth encoder trips `encoder-fault` naming `az` with the LED off.
 
   This is an on-target serial log check plus a manual hardware check.
-- [ ] 6.2 Boot the plain `make ZONE=1` image from RAM and check that there is no `TEST BUILD` line and no `el_src=` field, that flag `0x10` is clear, and that the console shows no test control. Check that `/api/test-el` returns 409 (on-target serial log check and manual check in the browser)
+  - Done 2026-12-14 on the board (boot id 884D1272), booted from RAM over TFTP; the eMMC was not written. Two agreed deviations:
+    - There was no cable for the board's eth0, so the image was built with `DIAG=extfe` (`make ZONE=1 EL_SOURCE=manual DIAG=extfe`, 390728 B). The external encoder was then the simulator on the Mac at 192.168.2.44:5556, over the frontend cable.
+    - There was no LED, so the inhibit state was read from the STATUS `inhibit=` field and the `ZONE` lines. The board reads GPIO27 back every cycle, and there was no `output-mismatch`.
+  - Boot lines: `safety-encoder SE-0.1.0+manual-el`, `TEST BUILD: elevation is manual (start +45.000 deg, slew 30.000 deg/s)` and `BENCH BUILD`. The elevation was +45.0 and trusted (raw count 512), and every STATUS line ended in `el_src=manual`.
+  - The simulator ran with `--follow 192.168.2.49 --pitch-follow` and published pitch +0.785398 (45°); `ack` was accepted.
+  - Sets from the Mac and the panel: 30° slewed at about 30°/s to 29.970°; 95° gave `out-of-bounds` with the target kept; panel row clicks arrived as row centres (65.5°, 46.5°, 31.5°, 48.5°).
+  - Zone, with the shaft still at az −79.7°: el 45° → 5° gave exactly one `ZONE clear` (el +22.9°) and the inhibit went high; 5° → 45° gave exactly one `ZONE inhibit` (el +24.1°) and the inhibit went low.
+  - `offsetp 0.2` gave `TRIP discrepancy on el` with the inhibit low. `cyc_max` was 169 µs over 10.5 minutes (largest gap 1000 µs), recorded in design.md.
+  - Unplugging the azimuth encoder gave `TRIP encoder-fault (no-monoflop) on az`, azimuth `untrusted`, and the inhibit low with `cause=position`. A first attempt is not counted: a brief ZeroMQ reconnect (`ext-disconnected`) tripped first, so the az fault was logged as `also`.
+  - Seen on the way: turning the shaft by hand tripped `discrepancy on az` three times. The simulator's 20 Hz status poll (`--follow-rate`, added in 5.3) lags a fast hand turn (about 5 rad/s) by more than the 0.10 rad tolerance. This is a simulator limit, not a firmware fault; still to decide (a faster default, or estimating the speed).
+- [x] 6.2 Boot the plain `make ZONE=1` image from RAM and check that there is no `TEST BUILD` line and no `el_src=` field, that flag `0x10` is clear, and that the console shows no test control. Check that `/api/test-el` returns 409 (on-target serial log check and manual check in the browser)
+  - Done 2026-12-14 on the board (boot id AED81DF5): `make ZONE=1` (390632 B), booted from RAM over TFTP; the eMMC was not written.
+  - The boot line reads plain `SE-0.1.0`, with no `TEST BUILD` line. 0 of 14 STATUS lines had `el_src=`. The elevation encoder was untrusted (nothing on GPIO10), as expected.
+  - Status v4 has flag 0x10 clear, both directly and through the bridge.
+  - `POST /api/test-el` returned 409 ("the board is not a manual-elevation test build"). The board's not-applied counter stayed at 0, and its `diag` line shows `XSET forwarded 0`. The same request sent straight to the board got `bad-parameter` (counter +1), logged on the existing `TOL request ... bad-parameter` path.
+  - Console: a headless render of the live page showed the zone panel with the badge, field and result hidden; the user then checked it in a browser.
 
 ## Workflow follow-up
 

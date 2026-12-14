@@ -189,6 +189,7 @@ exercise.
   | Manual elevation step and frame encode | < 2 |
   | Rest (checks, zone lookup, outputs, publish) | inside today's figure |
   | **Expected `cyc_max`** | **about 170** (below `ZONE=1` separate clock at 327) |
+  | **Measured `cyc_max`** (2026-12-14, task 6.1, 10.5 min running) | **169**, largest gap 1000 |
   | Budget | 500 |
 
 - Polling the status at 10 Hz (`--follow`) and sending XSET at up to 10/s run on core 0
